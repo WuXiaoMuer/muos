@@ -214,9 +214,13 @@ static void body_render_text(int i) {
     buf_fill(b, BODY_W, BODY_H, rgb(16, 20, 24));
 
     const int cols = (BODY_W - 18) / GLYPH_W;
-    const int rows = BODY_H / GLYPH_H;
+    /* The first line is the window heading and is rendered at 3x (24px);
+     * body lines stay 8x16 below it. */
+    const int head_h = 8 * 3 + 6;
+    const int rows = (BODY_H - head_h) / GLYPH_H;
     int total = win_total_lines(win);
-    int maxs = total > rows ? total - rows : 0;
+    int body_total = total > 0 ? total - 1 : 0;
+    int maxs = body_total > rows ? body_total - rows : 0;
     if (win->scroll > maxs) win->scroll = maxs;
     if (win->scroll < 0) win->scroll = 0;
 
@@ -227,9 +231,13 @@ static void body_render_text(int i) {
         char ch = (k < win->tlen) ? win->text[k] : '\n';
         if (k == win->tlen) { caret_line = line_no; caret_col = bp; }
         if (ch == '\n' || bp >= cols) {
-            if (line_no >= win->scroll && drawn < rows) {
-                line[bp < 63 ? bp : 63] = '\0';
-                buf_text(b, BODY_W, BODY_H, 8, 8 + drawn * GLYPH_H,
+            line[bp < 63 ? bp : 63] = '\0';
+            if (line_no == 0) {
+                buf_text_s(b, BODY_W, BODY_H, 8, 4, line,
+                           rgb(240, 244, 250), rgb(16, 20, 24), 3);
+            } else if (line_no - 1 >= win->scroll && drawn < rows) {
+                buf_text(b, BODY_W, BODY_H, 8,
+                         4 + head_h + drawn * GLYPH_H,
                          line, rgb(225, 225, 225), rgb(16, 20, 24));
                 drawn++;
             }
@@ -241,17 +249,20 @@ static void body_render_text(int i) {
         bp++;
     }
 
-    int cy = 8 + (caret_line - win->scroll) * GLYPH_H;
-    if (caret_line >= win->scroll && caret_line < win->scroll + rows &&
-        cy + GLYPH_H < BODY_H) {
-        buf_rect(b, BODY_W, BODY_H, 8 + caret_col * GLYPH_W, cy,
-                 GLYPH_W, GLYPH_H, rgb(120, 200, 120));
+    if (caret_line >= 1) {
+        int cy = 4 + head_h + (caret_line - 1 - win->scroll) * GLYPH_H;
+        if (caret_line - 1 >= win->scroll &&
+            caret_line - 1 < win->scroll + rows &&
+            cy + GLYPH_H < BODY_H) {
+            buf_rect(b, BODY_W, BODY_H, 8 + caret_col * GLYPH_W, cy,
+                     GLYPH_W, GLYPH_H, rgb(120, 200, 120));
+        }
     }
 
     int track_x = BODY_W - 10, track_y = 4, track_h = BODY_H - 8;
     buf_rect(b, BODY_W, BODY_H, track_x, track_y, 6, track_h, rgb(34, 38, 46));
-    if (total > 0) {
-        int thumb_h = track_h * rows / total;
+    if (body_total > 0) {
+        int thumb_h = track_h * rows / body_total;
         if (thumb_h < 16) thumb_h = 16;
         if (thumb_h > track_h) thumb_h = track_h;
         int span = track_h - thumb_h;

@@ -99,6 +99,15 @@ def main():
     menu_open_px = pm(390, 365)
     menu_closed_a = pc(390, 365)
 
+    # The System window (x=400, y=90) renders its heading at 3x (24px tall,
+    # near-white on the body background). Count bright pixels in that rect.
+    HEAD = (240, 244, 250)
+    head_px = 0
+    for yy in range(112, 148):
+        for xx in range(402, 480):
+            if close(pb(xx, yy), HEAD, tol=12):
+                head_px += 1
+
     checks = {
         "screen size 800x600": ((w1, h1) == (800, 600) and
                                 (w2, h2) == (800, 600) and
@@ -111,6 +120,7 @@ def main():
         "menu closed before": close(menu_closed_b, CLOSED_BG),
         "menu popup opens": not close(menu_open_px, CLOSED_BG),
         "menu closes after select": close(menu_closed_a, CLOSED_BG),
+        "system heading 3x": head_px > 120,
     }
     for k, v in checks.items():
         print(f"{k}: {v}")

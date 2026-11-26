@@ -68,7 +68,7 @@
 - [x] VBE 线性帧缓冲:ISO 引导(`boot_cd.s`)用 INT 10h 4F00/4F01/4F02 设置 800×600×32(回退 1024×768×32 / 800×600×24/16),描述符写 0x6F00;内核 `fb.c` 恒等映射显存并把 80×25 影子文本网格用 8×8 字模渲染;`-kernel` 路径仍为 VGA 文本模式
 - [x] 像素窗口管理器(`pixel`,ISO/VBE):4 个窗口(Terminal/System/Editor/Widgets),每窗口 32-bit 后备缓冲 + 合成器 + 全屏双缓冲(`fb_blit32`);鼠标拖动标题栏/关闭/聚焦置顶,文本窗口可拖动滚动条,Widgets 提供按钮(Say Hello/Clear Log)、单行输入框(回车发送到 Terminal)、可点击选择/滚动的列表控件与 Menu 下拉菜单(2 倍字号标题);绘制使用 8 级裁剪栈(列表视口、菜单弹层、任务栏文本均受限);键盘输入到焦点窗口,任务栏与 8×16 文字(8×8 字模纵向 2 倍);ESC 返回文本 shell;`tools/test_wm.py` 用 QMP 相对鼠标点击列表行并校验高亮像素,再打开菜单并选择菜单项校验弹层像素
 - [x] 其他网卡:新增 **virtio-net**(现代 virtio 1.0 PCI:解析厂商 capability 取 common/notify/device 配置区,BAR 映射 uncached,协商 `VIRTIO_F_VERSION_1`+MAC,分离的 desc/avail/used 队列,RX 回收与 TX used-ring 同步,12 字节 `virtio_net_hdr`);初始化回退链 RTL8139 → E1000 → virtio,`tools/test_virtio.py` 在 `model=virtio-net-pci` 下验证 `NET-OK`/`TCP-OK`/`BACC-OK`
-- [ ] 更多字体尺寸
+- [x] 更多字体尺寸:文本窗口首行标题用 3 倍字号(24px 高,8×8 字模 ×3)绘制,正文保持 8×16;菜单标题 2 倍;`tools/test_wm.py` 统计 System 窗口标题区近白像素(`system heading 3x`)
 
 ## 阶段 0:地基(已完成,2026-09)
 
