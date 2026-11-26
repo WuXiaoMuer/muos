@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) { throw "nasm failed" }
     -c (Join-Path $Root "examples\$Example.c") -o (Join-Path $OutDir "$Example.o")
 if ($LASTEXITCODE -ne 0) { throw "gcc failed" }
 
-& $GCC -m32 -nostdlib -no-pie -T (Join-Path $Root "linker.ld") `
+& $GCC -m32 -nostdlib -no-pie "-Wl,--no-warn-rwx-segments" -T (Join-Path $Root "linker.ld") `
     (Join-Path $OutDir "sdk_start.o") (Join-Path $OutDir "$Example.o") `
     -o (Join-Path $OutDir "$Example.elf")
 if ($LASTEXITCODE -ne 0) { throw "link failed" }

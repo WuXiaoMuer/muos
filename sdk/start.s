@@ -10,6 +10,8 @@ section .text
 _start:
     mov eax, [esp]            ; argc
     lea ecx, [esp + 4]        ; argv
+    and esp, -16              ; SysV i386: 16-byte alignment at the call
+    sub esp, 8
     push ecx
     push eax
     call main

@@ -63,7 +63,7 @@ muos/
 ├── tools/           构建/测试工具(make_iso.py、qmp_shell.py、test_busybox.py、
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
-│                    test_glibc.py、test_wm.py、test_sdk.py、
+│                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -161,6 +161,8 @@ python tools\test_realso.py
 python tools\test_glibc.py
 # SDK:用独立目录 + 同一交叉工具链编译并运行一个 MuOS 程序
 python tools\test_sdk.py
+# 包管理器:mkmpk 打包 → mpkg 安装到 /opt → 重启后运行/列出/卸载
+python tools\test_mpkg.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -198,7 +200,21 @@ qemu-system-i386 -kernel build\kernel.elf -m 256M
 python tools\test_sdk.py     # 作为 -initrd 模块启动并校验输出/argv/退出码
 ```
 
-SDK 产物是经典 i386 Linux ET_EXEC(0x08048000),因此也能直接被 `execmod`、`/fat` 或 MuFS 中的 `exec` 运行。当前 SDK 只含最小 syscall 封装;后续的包管理器、ports 与 WASI 运行时都会构建在它之上。
+SDK 产物是经典 i386 Linux ET_EXEC(0x08048000),因此也能直接被 `execmod`、`/fat` 或 MuFS 中的 `exec` 运行。当前 SDK 只含最小 syscall 封装;后续的 ports 与 WASI 运行时都会构建在它之上。
+
+## 包管理(mpkg)
+
+`sdk/examples/mpkg.c` 是运行在 MuOS 上的包管理器,配套 `tools/mkmpk.py` 在宿主侧打包:
+
+```powershell
+python tools\mkmpk.py build\pkgroot build\pkg\hello-1.0.mpk hello-1.0
+python tools\test_mpkg.py     # 安装 → 运行 → 重启 → 列出/查看/卸载
+```
+
+- 包格式 **MPK1**:32 字节包头(magic/版本/条目数/包名)+ 每项 64 字节(48 字节相对路径、大小、权限、FNV-1a 校验)+ 文件数据。
+- 安装布局:`/opt/<name>/<path>`(避开只读虚拟 `/usr/bin`),清单写到 `/pkg/<name>.list`;`mpkg install/list/info/remove [root]` 的 `root` 可指向 `/ext2` 等挂载点。
+- 测试覆盖:安装 4 项、从 `/opt/hello-1.0/bin/hello` 运行、重启后仍可运行、`list/info/remove` 生效、清单删除后 `info` 返回未安装。
+- 尚未实现:依赖解析/版本约束、签名与仓库索引、安装到 `/usr/bin`(虚拟目录只读)。
 
 ## 两条启动路径
 

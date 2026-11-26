@@ -586,7 +586,9 @@ static void cmd_execmod(char**a,int n){
 }
 static void cmd_exec(char**a,int n){
     if(n<2){vga_print("exec <file>\n");return;}
-    int slot=fs_open(a[1]);
+    const char* path=a[1];
+    while(*path=='/')path++;          /* MuFS names have no leading slash */
+    int slot=fs_open(path);
     if(slot<0){vga_print("Not found\n");return;}
     uint32_t sz=fs_fd_size(slot);
     if(!sz){vga_print("Empty file\n");return;}
@@ -658,7 +660,30 @@ static void cmd_ls(char**a,int n){
     if(n>1){
         const char* sub=NULL;
         int vol=mount_volume(a[1],&sub);
-        if(!vol){vga_print("ls <path>: only /fat or /ext2\n");return;}
+        if(!vol){
+            /* MuFS subtree: list files whose path is under the argument. */
+            const char* p=a[1];
+            while(*p=='/')p++;
+            uint32_t plen=(uint32_t)strlen(p);
+            int nf=fs_count(), cnt=0;
+            for(int i=0;i<nf;i++){
+                const char* nm=fs_name(i);
+                if(!nm) continue;
+                if(*p){
+                    if(strncmp(nm,p,plen)!=0) continue;
+                    if(nm[plen]!='/' && nm[plen]!='\0') continue;
+                }
+                vga_print("  "); vga_print(nm); vga_print("  ");
+                vga_print_dec(fs_size(i)); vga_print("B\n");
+                serial_write("  "); serial_write(nm); serial_write(" ");
+                slog_u32(fs_size(i)); serial_write("B\n");
+                cnt++;
+            }
+            vga_print_dec(cnt); vga_print(" file(s)\n");
+            serial_write("[mufs] ls "); slog_u32((uint32_t)cnt);
+            serial_write(" file(s)\n");
+            return;
+        }
         if((vol==1&&!fat_present())||(vol==2&&!ext2_present())){
             vga_print("Volume not present\n");return;
         }
