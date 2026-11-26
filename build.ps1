@@ -141,6 +141,17 @@ if (Test-ObjectFresh "$BuildDir\isr_stubs.o" "$SrcDir\isr_stubs.s" $headerStamp)
 }
 $step++
 
+# NASM: ap_boot.s (application-processor startup trampoline)
+if (Test-ObjectFresh "$BuildDir\ap_boot.o" "$SrcDir\ap_boot.s" $headerStamp) {
+    Write-Host ">>> [$step] src\ap_boot.s up to date" -ForegroundColor DarkGray
+} else {
+    Write-Host ">>> [$step] Compiling src\ap_boot.s ..." -ForegroundColor Cyan
+    & $NASM -f elf32 "$SrcDir\ap_boot.s" -o "$BuildDir\ap_boot.o"
+    if ($LASTEXITCODE -ne 0) { throw "NASM ap_boot.s failed" }
+    Write-Host "      OK -> build\ap_boot.o" -ForegroundColor Green
+}
+$step++
+
 # GCC: all C files. Up-to-date objects are skipped; the rest are compiled
 # in parallel batches ($Jobs processes at a time, default = CPU count).
 $CFiles = @(
@@ -148,7 +159,7 @@ $CFiles = @(
     "pit", "keyboard", "mouse", "mm", "kheap", "string", "fs", "editor",
     "win7", "task", "shell", "irq", "test", "elf", "tss", "user", "syscall",
     "rtc", "module", "proc", "pipe", "ata", "pci", "net", "fb", "gui",
-    "part", "fat", "ext2", "swap", "acpi", "wm", "logo", "audio"
+    "part", "fat", "ext2", "swap", "acpi", "wm", "logo", "audio", "apic"
 )
 
 $ObjFiles = @()
@@ -464,7 +475,7 @@ $step++
 
 # Link (via GCC driver so standard flags are handled consistently)
 Write-Host ">>> [$step] Linking kernel.elf ..." -ForegroundColor Cyan
-$AllObj = @("$BuildDir\boot.o", "$BuildDir\isr_stubs.o",
+$AllObj = @("$BuildDir\boot.o", "$BuildDir\isr_stubs.o", "$BuildDir\ap_boot.o",
             "$BuildDir\hello_elf.o", "$BuildDir\hello_pie_elf.o",
             "$BuildDir\ld_mu_so.o", "$BuildDir\libmu_so.o",
             "$BuildDir\dyn_elf.o", "$BuildDir\libtls_so.o",

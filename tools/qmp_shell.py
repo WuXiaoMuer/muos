@@ -77,6 +77,7 @@ class Shell:
                 time.sleep(0.3)
         if sock is None:
             raise RuntimeError("QMP connection failed")
+        sock.settimeout(30)     # machine init can be slow with -smp/-devices
         self.qmp = sock.makefile("rw", encoding="utf-8", newline="\n")
         json.loads(self.qmp.readline())
         self._cmd({"execute": "qmp_capabilities"})

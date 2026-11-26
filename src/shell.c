@@ -24,6 +24,7 @@
 #include "swap.h"
 #include "wm.h"
 #include "audio.h"
+#include "apic.h"
 
 /* ── Types ────────────────────────────── */
 #define CMD_MAX   128
@@ -108,6 +109,7 @@ static const cmd_doc_t cmd_docs[] = {
     {"ext2write","","","<file> <text>","create/overwrite an ext2 file",G_DISK},
     {"swap","","","","page swap status (ATA disk tail)",G_DISK},
     {"sound","","","[off]","play the AC'97 440Hz test tone",G_DISK},
+    {"cpus","","","","local APIC / I/O APIC and AP heartbeats",G_SYS},
     {"swaptest","","","","evict and fault a page back in",G_DISK},
     {"swapstress","","","","evict/fault 600 pages (stress)",G_DISK},
     /* graphics */
@@ -420,6 +422,35 @@ static void cmd_ext2write(char**a,int n){
     serial_write("[ext2] write ok\n");
 }
 
+static void cmd_cpus(void){
+    if(!smp_present()){
+        vga_print("cpus: no APIC/SMP (single CPU)\n");
+        serial_write("[smp] single\n");
+        return;
+    }
+    vga_print("cpus: "); vga_print_dec((uint32_t)smp_cpus()); vga_print(" online, BSP id ");
+    vga_print_dec(smp_bsp_id()); vga_print(", LAPIC ");
+    vga_print_hex(smp_lapic_base()); vga_print(", IOAPIC ");
+    if(smp_ioapic_base()) vga_print_hex(smp_ioapic_base()); else vga_print("none");
+    vga_putchar('\n');
+    serial_write("[cpus] "); { char b[12];
+        u32_to_dec(b,(uint32_t)smp_cpus()); serial_write(b); }
+    serial_write(" online\n");
+    uint8_t ids[8]; int n = smp_ap_ids(ids, 8);
+    for(int i=0;i<n;i++){
+        vga_print("  AP"); vga_print_dec((uint32_t)i); vga_print(": apic id ");
+        vga_print_dec(ids[i]); vga_print(" spin ");
+        vga_print_dec(smp_ap_spin(i)); vga_putchar('\n');
+        serial_write("[smp] ap"); { char b[12];
+            u32_to_dec(b,(uint32_t)i); serial_write(b); }
+        serial_write(" id="); { char b[12];
+            u32_to_dec(b,ids[i]); serial_write(b); }
+        serial_write(" spin="); { char b[12];
+            u32_to_dec(b,smp_ap_spin(i)); serial_write(b); }
+        serial_write("\n");
+    }
+}
+
 static void cmd_sound(char**a,int n){
     if(!audio_present()){
         vga_print("sound: no AC'97 codec\n");
@@ -713,6 +744,7 @@ static void execute(void){
     else if(streq(cmd,"ext2ls"))cmd_ext2ls(av,ac);
     else if(streq(cmd,"ext2cat"))cmd_ext2cat(av,ac);
     else if(streq(cmd,"ext2write"))cmd_ext2write(av,ac);
+    else if(streq(cmd,"cpus"))cmd_cpus();
     else if(streq(cmd,"sound"))cmd_sound(av,ac);
     else if(streq(cmd,"swap"))cmd_swap();
     else if(streq(cmd,"swaptest"))cmd_swaptest();

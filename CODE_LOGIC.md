@@ -6,7 +6,7 @@
 
 ```
 启动(汇编)          内核入口              硬件抽象                系统服务              用户可见
-boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(39 个命令名)
+boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(40 个命令名)
 boot_cd.s           初始化序列            pit keyboard mouse         string.c fs.c      editor.c
 isr_stubs.s                              vga serial rtc ata         task.c test.c      win7.c(桌面)
                                                                       tss/elf/proc/syscall/user → user/hello.c
@@ -124,6 +124,13 @@ mm_init 末尾:for pfn in [0, total_pages):
 - PCM 输出用 32 项描述符表(`{u32 addr; u16 len; u16 flags}`,最后一项 BUP)指向 64KB 静态缓冲,内容是 48kHz/16bit/立体声的 440Hz 方波(109 样本周期);`PO_CR(0x1B).RPBM` 启动。
 - **总线主控不会自动回绕**:CIV 到达 LVI 后置 DCH 并停住(首版只播 0.34 秒且 WAV 无数据的原因),因此 `audio_tick()` 在 100Hz tick 里检查 `PO_SR.bit0`,一停就重新写 BDBAR/LVI 并重启 DMA;`sound info` 打印 CR/SR/CIV/PICB/GLOB_STA,`tools/test_audio.py` 用两次采样证明 DMA 位置在推进且没有 DCH/FIFO 错误。
 - 命令:`sound` 播放、`sound off` 停止、`sound info` 串口诊断。
+
+### 4.7 SMP / APIC(apic.c + ap_boot.s)
+
+- `smp_init`:CPUID(1).EDX bit9 确认本地 APIC → 从 MADT 取 LAPIC 基址与 I/O APIC 地址 → `mm_map_page(..., PAGE_KERNEL|PDE_PCD)` 映射到 `0xE2000000`/`0xE2100000` → 写 SVR 打开 LAPIC(spurious vector 0xFF)→ 读 LAPIC ID 得 BSP id。
+- AP 启动:把 `ap_boot.s` 的代码复制到物理 0x8000(SIPI vector 8),参数块在 0x7F00(自定义 GDT 描述符 + GDTR + CR3 + 每 AP 8KB 栈 + CPU 索引 + `ap_entry` 高半区地址)。对 MADT 里每个启用且非 BSP 的 APIC id 依次 INIT assert(0xC500)/deassert(0x8500)/SIPI(0x608)×2,轮询 200ms 等待 `ap_spin[index]` 被 AP 置位。
+- 跳板在 16 位实模式里用寄存器寻址(`lgdt [bx+0x30]`)避免 16 位重定位,开 PE 后用 `66 EA` 手工编码远跳(偏移按运行地址 0x8000 计算),再在 32 位里装载 CR3/CR0.PG、切到高半区栈并 `call` `ap_entry`。
+- AP 停在 `ap_entry` 里循环 `pause` 并累加心跳;`cpus` 打印 CPU 总数、LAPIC/IOAPIC 地址与每 AP 心跳,`tools/test_smp.py` 在 `-smp 2` 下校验启动横幅、2 CPU、心跳递增以及 90 项自检仍全通过。
 
 ## 五、字符串库(string.c)
 标准名 `memset/memcpy/memmove/memcmp/strlen/strcmp/strncmp/strcpy/strncpy + u32_to_dec`:
@@ -308,12 +315,12 @@ USER_SIGTRAMP = 0x08847000
 
 - SMEP:开分页后读 CPUID leaf0 最大叶号,leaf7.0 EBX bit7 置位时把 CR4 bit20 置 1;内核不执行用户页。
 - 弱 ASLR:`build_user_stack` 用 PIT tick 让栈顶下移 0..7 页;同时在栈上生成 16 字节随机数并以 `AT_RANDOM(25)` 传给 ld-mu,ld-mu 用它把首个共享库基址从 `0x08400000` 偏移 0..31 页。
-- ACPI:扫描 EBDA(0x40E 段)与 `0xE0000–0xFFFFF` 找 `RSD PTR `(校验 20 字节和),读 RSDT/XSDT 指针,遍历表项找 `FACP`(FADT),取 `pm1a_cnt_blk`。所有指针先用 `ram_ok` 校验落在恒等映射 RAM 内(SeaBIOS 的表可能位于 RAM 顶端保留区,直接解引用会内核页故障)。`poweroff` 向 PM1a 控制块写 `SLP_TYPa=5<<10 | SLP_EN(bit13)`,无 FADT 时回退 QEMU 端口 0x604/0xB004;`reboot` 走 8042 0xFE。
-- 未实现:UEFI、USB HID/存储、音频、SMP;权限只覆盖 owner/group/other 的 rwx 与 root 绕过,无 ACL/能力集。
+- ACPI:扫描 EBDA(0x40E 段)与 `0xE0000–0xFFFFF` 找 `RSD PTR `(校验 20 字节和),读 RSDT/XSDT 指针,遍历表项找 `FACP`(FADT)与 `APIC`(MADT)。表头按 36 字节标准布局解析(`sig[4]/length/...`,旧版结构体把 length 读到偏移 16 导致表项数变成垃圾、FADT 永远找不到),表指针只要求 4 字节对齐(QEMU 的表如 0x0FFE2384 并非 16 字节对齐)。SeaBIOS 把表放在可用 RAM 之上的保留尾部,`ram_ok` 先查 `mm_virt_to_phys`,未映射就按需 `mm_map_page` 恒等映射,因此可以安全解引用。`poweroff` 向 PM1a 控制块写 `SLP_TYPa=5<<10 | SLP_EN(bit13)`,无 FADT 时回退 QEMU 端口 0x604/0xB004;`reboot` 走 8042 0xFE。
+- 未实现:UEFI、USB HID/存储;权限只覆盖 owner/group/other 的 rwx 与 root 绕过,无 ACL/能力集。
 
 ## 八、Shell / FS / 桌面
 
-- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;35 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整 64KB 文件。
+- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;40 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整 64KB 文件。
 - **fs.c**:16 文件槽 × 64KB + 16 目录槽;路径是相对 root 的多级字符串(如 `tmp/x`),`fs_mkdir/fs_rmdir/fs_dir_get/fs_parent_is_dir` 支持子目录、非空目录拒绝与直接子项枚举。文件槽位带 `refs` 与 `deleted` 标志:unlink 时若仍有 fd 打开则清空名字但保留数据,最后一个 `fs_unref` 才释放槽位;`fs_rename_dir` 整棵子树改名(先校验全部新名字长度、拒绝目标已存在/移入自身)。`fs_read_at/fs_write_at/fs_fd_truncate` 供系统调用层按偏移读写,`fs_rename` 可跨目录改名/覆盖(重名校验、父目录校验、内容保留)。
 - **MuFS 持久化(同一文件底部)**:磁盘布局 = 扇区 0 超级块(`MUFS` 魔数/版本/generation)、扇区 2–5 文件元数据表(16×88B)、扇区 6–8 目录元数据表(16×68B)、扇区 16 起 16 个 64KB 数据槽。`fs_persist_mount()` 在 `fs_init` 后调用:魔数/版本/槽参数匹配则读入命名空间与文件体,否则格式化为空;之后每个变更点(`create/write(_at)/truncate/delete/rename*/mkdir/rmdir/set_times/unref 释放`)调用 `persist_meta()` 并只写涉及的数据扇区(`persist_slot/persist_slot_range`)。`persist_meta()` 现在是写前日志提交:先把 meta/dir 副本写到扇区 10–12/13–15,再写扇区 9 的日志头(`MULJ` + generation),然后写真实元数据(扇区 2–4/6–8),最后清零日志头。`fs_persist_mount()` 在读取真实表之前先检查扇区 9:若日志头有效,就把副本重放回真实位置并清头,避免掉电时只写了一半的元数据。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部已用槽;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。槽位在最后一个 fd 关闭(`fs_unref`)且已删除时立即回收。
 - **editor.c**:128 行 × 79 列全屏编辑器;静态 10KB IO 缓冲(修复旧版 1KB 存盘截断),^S 保存 ^R 重载,PgUp/PgDn 翻页;运行时隐藏硬件光标、用反色单元作光标。
@@ -393,7 +400,7 @@ USER_SIGTRAMP = 0x08847000
 6. 有 16 目录槽但路径/名称上限 64 字符;无盘时文件系统重启即失(有盘时 MuFS 持久化);write 截断不告警;`/dev`、`/proc`、`/etc`、`/bin` 为只读虚拟层
 7. 键盘仅 US QWERTY;PS/2 鼠标在文本桌面按 8×16 单元粗粒度移动,在 `pixel` 中映射到像素坐标;无滚轮/右键菜单/双击标题栏最大化
 8. 桌面是 80×25 字符网格(ISO 路径经 VBE 帧缓冲渲染,`-kernel` 为 VGA 文本);`pixel` 是合成器窗口管理器(每窗口后备缓冲 + 拖动/关闭/聚焦 + 滚动条 + 按钮/输入框/列表/下拉菜单 + 8 级裁剪栈 + 3 倍字号文本窗口标题/2 倍菜单标题),但仍无工具栏与完整排版控件
-9. 单处理器(PIC,非 APIC);用户进程由 IRQ0 抢占,内核 shell 本身仍在启动栈上协作运行
+9. BSP 用 PIC 处理定时器/键盘/鼠标/网卡中断,未把外设重定向到 I/O APIC;AP 启动后停在 `ap_entry` 自旋(不参与调度、无本地 APIC 定时器),用户进程仍只在 BSP 上由 IRQ0 抢占,内核 shell 本身仍在启动栈上协作运行
 10. 无内核栈溢出保护(16KB 栈,GUI 深调用链靠它撑着;用户态入口另有 8KB TSS 栈)
 11. 无 guard page / 无 KASLR / panic 信息为寄存器 dump + EBP 链回溯(有 -g,可 addr2line)
 12. NT/PE 兼容尚未开始:执行前端目前只有 ELF32(ROADMAP 阶段 5)

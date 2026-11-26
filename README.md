@@ -47,6 +47,7 @@ muos/
 │   ├── pci.c        PCI 配置空间访问(0xCF8/0xCFC)+ 设备查找
 │   ├── net.c        RTL8139/E1000/virtio-net 驱动 + ARP/IPv4/ICMP/UDP/TCP + DHCP + socket 表
 │   ├── audio.c      AC'97(82801AA)总线主控 PCM:48kHz 立体声、描述符环、440Hz 测试音
+│   ├── apic.c       LAPIC + ACPI MADT + INIT-SIPI-SIPI 启动 AP(ap_boot.s 跳板)
 │   ├── string.c     freestanding 字符串/内存函数(标准名)
 │   ├── fs.c editor.c win7.c shell.c task.c test.c ...(fs:16×64KB)
 │   │   editor: 128×79、10KB 存盘缓冲、PgUp/PgDn;win7: z-order/鼠标/RTC
@@ -61,7 +62,7 @@ muos/
 ├── tools/           构建/测试工具(make_iso.py、qmp_shell.py、test_busybox.py、
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、test_wm.py、
-│                    test_e1000.py、test_virtio.py、test_audio.py)
+│                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
 ├── setup-tools.ps1  自动下载 NASM / QEMU 到 tools\
 ├── linker.ld        链接脚本(内核加载到 1MB)
@@ -140,6 +141,8 @@ python tools\test_e1000.py
 python tools\test_virtio.py
 # AC'97 音频:播放 440Hz 测试音并校验总线主控 DMA 在推进
 python tools\test_audio.py
+# -smp 2:ACPI MADT + INIT-SIPI-SIPI 启动 AP,校验 2 CPU 与心跳
+python tools\test_smp.py
 # 两次启动验证 ATA 与 MuFS 持久化
 python tools\test_ata.py
 # MBR/GPT + FAT32(含长名/子目录)与 ext2 读写挂载
@@ -212,6 +215,7 @@ muos> run perm            # uid/gid 与文件权限:非 root 读 0600 被拒、�
 muos> run net             # 网卡:raw ICMP echo + UDP DNS 查询(QEMU -nic user,model=rtl8139|e1000|virtio-net-pci)
 muos> run tcp             # TCP:双连接回显 + getsockname/getpeername + listen/accept 自连接 + socketpair(8KB/写满阻塞)/msghdr/shutdown/非阻塞 socket
 muos> sound               # AC'97 播放 440Hz 测试音(sound off 停止,sound info 诊断)
+muos> cpus                # SMP:LAPIC/IOAPIC 地址、AP 数量与心跳
 muos> pixel               # 像素窗口管理器(仅 ISO/VBE):拖动/聚焦/关闭、滚动条、按钮/输入框/列表/下拉菜单、双缓冲合成
 muos> run fsata           # MuFS 持久文件:创建/写/fsync/回读(重启后 run fsread)
 muos> run ata             # /dev/hda 写入并回读 PERSIST-DATA
@@ -251,6 +255,7 @@ hello 演示:CS 寄存器(确认 0x1B)、argc/argv、C 计算、brk 堆、`uname
 - 静态 TLS(i386 变体 II):`ld-mu.so` 解析每个对象的 `PT_TLS`,在 `0x08780000` 的 TLS 区按“主程序最靠近 TP、其余库向下排列”布局,复制 `.tdata`、清零 `.tbss`,把自指针写入 `gs:0` 并通过 `set_thread_area(243)` 设置 GDT 槽 6、加载选择子 `0x33`。支持 `R_386_TLS_TPOFF/IE/GOTIE/LE/IE_32/LE_32/TPOFF32`(负偏移)与 `R_386_TLS_DTPMOD32/DTPOFF32`,并提供 `%eax` 传参约定的 `__tls_get_addr` 入口;`run tls` 实测 initial-exec 与 global-dynamic 两种模型(`TLS-OK`)。符号版本化:解析 `DT_VERSYM/DT_VERDEF/DT_VERNEED`,按 `verneed` 的版本名筛选提供者、隐藏版本位(`0x8000`)生效;自研 `.so` 无版本表时按未版本化兼容。尚未用真实 glibc/musl `.so` 做端到端验证。
 - 网络:`pci.c` 用 0xCF8/0xCFC 枚举,`net.c` 先试 RTL8139(10EC:8139),找不到再试 Intel E1000(8086:100E);RTL 路径轮询 ISR 处理 32K RX 环与 4 个 TX 描述符,E1000 路径把 BAR0(128KB)以 uncached 方式映射到 `0xE0000000`、用 16 项 RX / 8 项 TX 描述符环(2KB 缓冲,描述符地址经 `mm_virt_to_phys`)与 EEPROM 读取 MAC,轮询描述符 DD 位收发;两种驱动共享同一套协议栈。实现了 ARP 缓存/请求应答、IPv4 收发与校验和、ICMP echo 应答、UDP、**DHCP 客户端**(DISCOVER/OFFER/REQUEST/ACK,开机自动配置 10.0.2.x,失败时回退静态 10.0.2.15)以及**TCP**(SYN/SYN-ACK/ACK 握手、PSH 数据、FIN/ACK 关闭、**8 段发送队列 + 队列头 RTO 重传/指数退避**、**慢开始 + CUBIC 拥塞避免(整数实现,C=0.4/beta=0.7)**、**接收端乱序重排队列(4 段,按 rcv_nxt 连续推进)**、**对端通告窗口跟踪**、**SACK 选项(发送队列记分板,重传跳过已确认收到的段)**、**时间戳选项(TSval/TSecr 协商与回显)**、**零窗口 persist 探测(1 字节探针,不缩窗、不放弃连接)**)和 127.0.0.1 回环;内核内置 port 7 echo 服务用于自测。socket ABI 提供 `socket/bind/connect/listen/accept/send/recv/sendto/recvfrom/shutdown/getsockname/getpeername`(以及旧式 `socketcall(102)`),并补充 **`socketpair`(AF_UNIX 内核内成对收发队列,8KB 环形缓冲,无需网卡)**、**`sendmsg/recvmsg`(iovec 聚合/散射)** 与 **`getsockopt/setsockopt`(SO_TYPE/SO_ERROR/SO_RCVBUF/SO_SNDBUF/TCP_NODELAY)**,fd 16–23 对应 8 个 socket 槽;`run net` 实测 ICMP ping 与 UDP DNS,`run tcp` 实测两条并发连接的握手/回显、真实 `getsockname/getpeername`、`bind/listen/accept` 自连接的双向收发,以及 `socketpair`+`getsockopt`+`sendmsg/recvmsg`+`shutdown(SHUT_WR)`(`shutdown` 让 AF_UNIX 对端在排空后读 EOF,`close` 也置对端 EOF 标记);8KB 环满时 `send` 阻塞,对端 `recv` 腾出空间后由内核替阻塞方完成发送并唤醒;socket fd 支持 `poll/select` 就绪(数据/空间/EOF-HUP)与 `fcntl(F_GETFL/F_SETFL)` 的 `O_NONBLOCK`(TCP 窗口满时 send、非阻塞 connect 返回 `EINPROGRESS` 并在握手后由 `poll(POLLOUT)` 报告就绪);启动时另跑一次纯内存乱序重排自检(`TCP-REORDER-OK`)、CUBIC 参数/曲线自检(`TCP-CUBIC-OK`),以及 SACK 记分板与时间戳协商自检(`TCP-SACK-OK`/`TCP-TS-OK`)。DHCP 等待期间每个时钟 tick 让出 CPU(`sti; hlt; cli`),让 QEMU 主循环/slirp 能处理报文。`-nic user,model=rtl8139`、`model=e1000` 或 `model=virtio-net-pci` 均可启用;网卡默认走 **IRQ 模式**(读 PCI 配置 0x3C 的 interrupt line,handler 只置位并屏蔽线路,下一时钟 tick 收包后解屏蔽;无可用线路时回退每 tick 轮询),串口打印 `[net] IRQ line N enabled` 与首次投递确认;`tools/test_e1000.py`/`tools/test_virtio.py` 分别验证两代驱动的 `NET-OK`/`TCP-OK`/`BACC-OK` 与中断投递。
 - 音频:Intel 82801AA AC'97(QEMU `-device AC97`,`8086:2415`),BAR0 为混音器、BAR1 为总线主控;冷复位后轮询 `GLOB_STA` 的 primary-codec-ready,设置主音量/PCM 输出 0dB 与 48kHz 采样率,32 项描述符表指向 64KB 静态缓冲并循环播放 440Hz 方波;总线主控到达 LVI 会置 DCH 停住,`audio_tick()` 在 100Hz tick 中检测并重新挂环。`sound` 播放、`sound off` 停止、`sound info` 打印 CR/SR/CIV/PICB;`tools/test_audio.py` 用两次采样证明 DMA 位置推进且无 DCH/FIFO 错误。
+- SMP/APIC:`smp_init` 解析 ACPI MADT(LAPIC 基址、首个 I/O APIC、启用 CPU 的 APIC id),把 LAPIC 以 uncached 映射并写 SVR 打开;此后对每个 AP 用 INIT-SIPI-SIPI 启动,`ap_boot.s` 跳板(物理 0x8000,参数块 0x7F00)从实模式切到保护模式、装载内核 CR3 并跳到高半区 `ap_entry`,AP 在那里自旋心跳;`cpus` 打印 CPU 数、LAPIC/IOAPIC 与心跳,`tools/test_smp.py` 在 `-smp 2` 下校验。BSP 仍用 PIC 处理外设中断。
 - 帧缓冲:ISO 引导在实模式设置 VBE 模式(优先 800×600×32,回退 1024×768×32 / 800×600×24/16),把 PhysBasePtr/分辨率/bpp/pitch 写到 `0x6F00`;内核在开分页后用 `mm_map_page` 以恒等、uncached 方式映射显存,`vga_*` 改为维护 80×25 影子单元数组并按 8×8 字模(纵向 2 倍)渲染;桌面/编辑器不再直接写 `0xB8000`,统一走 `vga_put_cell`。`-kernel` 路径无 VBE,自动保持 VGA 文本模式。
 - 窗口管理器(源码 `wm.c`):`pixel` 命令进入 `wm_run()`,分配全屏 32-bit 屏幕缓冲与每个窗口的 body 后备缓冲;合成器按 z-order 画阴影/边框/标题栏/关闭按钮/任务栏,再 `fb_blit32` 一次性提交。四个窗口(Terminal/System/Editor/Widgets):标题栏拖动、关闭、点击聚焦置顶;文本窗口右侧有按内容比例伸缩的滚动条(点击/拖动轨道更新起始行),换行与逐行绘制由 `body_render_text` 处理;Widgets 窗口绘制两个按钮与单行输入框,按钮把消息追加到 Terminal 或清空日志,输入框接收键盘并以回车发送;ESC 退出并恢复 80×25 文本控制台。文本窗口首行标题用 3 倍字号(24px)渲染、正文 8×16,菜单标题 2 倍;`tools/test_wm.py` 校验列表选择高亮、菜单弹层与标题 3 倍像素。
 - `poll/select` 的**就绪检查**:文件/设备(含 `/dev/hda`)恒可读写,pipe 读端在缓冲区有数据时 `POLLIN`、无写端时 `POLLIN|POLLHUP`、写端在还有空间时 `POLLOUT`,stdin/console 仅在键盘缓冲已有字符时 `POLLIN`,坏 fd 返回 `POLLNVAL`。`poll/ppoll` 在用户进程里会真正阻塞(`PROC_WAIT_POLL`):唤醒方(pipe 写、键盘 IRQ、PIT 超时)用目标进程保存的 fd 表计算 `revents`,把结果写进它的内存并置 `eax`,再唤醒它;没有其他可运行进程时退回 `sti; hlt` 有界等待。`select/pselect6` 仍是即时扫描 + 有界等待,`pselect6/ppoll` 忽略 sigmask。

@@ -28,6 +28,7 @@
 #include "acpi.h"
 #include "net.h"
 #include "audio.h"
+#include "apic.h"
 #include "fb.h"
 #include "task.h"
 #include "shell.h"
@@ -224,6 +225,14 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         serial_write("[OK] PS/2 mouse\n");
     } else {
         vga_print("[WARN] PS/2 mouse unavailable\n");
+    }
+
+    /* 8b. SMP: local APIC, I/O APIC and application processors */
+    if (smp_init()) {
+        vga_print("[OK] SMP: application processors online\n");
+    } else {
+        vga_print("[--] SMP: single CPU\n");
+        serial_write("[smp] single CPU\n");
     }
 
     /* 9. Multitasking */

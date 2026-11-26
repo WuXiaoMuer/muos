@@ -21,7 +21,7 @@
 - 进程模型:每进程页目录 + **按需分页用户窗口**(首次访问分配零页,无预分配物理块)、Ring3 抢占式轮转调度、`clone` 线程(共享地址空间/fd 表)、信号投递(pending/blocked、handler + sigreturn trampoline、默认动作)、阻塞 `wait4/waitid/poll/read`。
 - 内核为 **higher-half**(链接 0xC0100000,物理装载 0x100000,引导期自举页表 + 全 RAM 0xC0000000 别名)。
 - 持久化:ATA 块设备 `/dev/hda` + **MuFS**(超级块/元数据表/64KB 数据槽,写穿 + 开机挂载),`tools/test_ata.py` 两次启动验证文件与裸扇区数据都保留。
-- 仍有限制:动态链接器是自研 `ld-mu.so`(SysV/GNU hash、COPY、IRELATIVE、静态 TLS 与 `.gnu.version` 已支持),并已用真实 musl loader + libc.so 端到端验证动态 BusyBox;真实 glibc 尚未验证;网络支持 RTL8139 与 Intel E1000(先试 RTL,再试 8086:100E;E1000 为 MMIO BAR0 + 16/8 项描述符环)+ ARP/ICMP/UDP/DHCP + TCP(8 段发送队列/RTO 退避/慢开始 + 整数 CUBIC 拥塞避免、接收端 4 段乱序队列、对端窗口与 WS 缩放、3 次重复 ACK 快速重传、SACK 记分板(重传跳过已收段)与时间戳选项(TSval/TSecr)、零窗口 persist 探测、阻塞 accept);FAT32/ext2 已以 `/fat`、`/ext2` 挂载进 VFS(open/read/write/stat/getdents/unlink/rename/mkdir/rmdir,文件与目录可改名,O_CREAT/O_TRUNC),写路径为整文件回写(暂存缓冲按需从内核堆分配,8MB 上限);ext2 支持创建/覆盖/删除文件与目录(位图分配、目录项插入与合并,读单/双/三级间接,写直接+单/双级间接);MuFS 有元数据写前日志但无块分配位图/碎片整理;页面可换出到 MuFS 盘尾部(有单页与 600 页压力自检,但无 swapon 控制、无换出优先级,也未在真实低空闲内存下压测调度换出);UEFI/USB/音频/SMP 未实现;帧缓冲仅在 ISO 引导路径可用(`-kernel` 仍是 VGA 文本模式),`pixel` 是像素窗口管理器。
+- 仍有限制:动态链接器是自研 `ld-mu.so`(SysV/GNU hash、COPY、IRELATIVE、静态 TLS 与 `.gnu.version` 已支持),并已用真实 musl loader + libc.so 端到端验证动态 BusyBox;真实 glibc 尚未验证;网络支持 RTL8139 与 Intel E1000(先试 RTL,再试 8086:100E;E1000 为 MMIO BAR0 + 16/8 项描述符环)+ ARP/ICMP/UDP/DHCP + TCP(8 段发送队列/RTO 退避/慢开始 + 整数 CUBIC 拥塞避免、接收端 4 段乱序队列、对端窗口与 WS 缩放、3 次重复 ACK 快速重传、SACK 记分板(重传跳过已收段)与时间戳选项(TSval/TSecr)、零窗口 persist 探测、阻塞 accept);FAT32/ext2 已以 `/fat`、`/ext2` 挂载进 VFS(open/read/write/stat/getdents/unlink/rename/mkdir/rmdir,文件与目录可改名,O_CREAT/O_TRUNC),写路径为整文件回写(暂存缓冲按需从内核堆分配,8MB 上限);ext2 支持创建/覆盖/删除文件与目录(位图分配、目录项插入与合并,读单/双/三级间接,写直接+单/双级间接);MuFS 有元数据写前日志但无块分配位图/碎片整理;页面可换出到 MuFS 盘尾部(有单页与 600 页压力自检,但无 swapon 控制、无换出优先级,也未在真实低空闲内存下压测调度换出);UEFI/USB 未实现,音频(AC'97 PCM 播放)与 SMP(LAPIC + ACPI MADT + INIT-SIPI-SIPI 启动 AP)已实现;帧缓冲仅在 ISO 引导路径可用(`-kernel` 仍是 VGA 文本模式),`pixel` 是像素窗口管理器。
 
 ## 后续计划(建议顺序)
 
@@ -178,6 +178,7 @@
 - [x] 真 PS/2 鼠标驱动(8042 aux 初始化、IRQ12 与键盘共享 drain、文本光标、点击/拖拽)
 - [x] panic 打印带 addr2line 说明(已加 -g):`isr_handler` 在寄存器 dump 后遍历 EBP 链输出最多 8 帧返回地址(只接受 higher-half 地址,指针不前进即停止),并打印 `i686-elf-addr2line -f -e build/kernel.elf <addr>` 提示
 - [x] ISO 路径构造最小 mb_info:`boot_cd.s` 用 BIOS INT 15h/E820 收集内存图,生成带 MEM|MMAP 的 Multiboot info(0x5600/0x5800)并交给内核;仅 BIOS 无 E820 时才回退 32MB
-- [x] ACPI:RSDP(EBDA/0xE0000) → RSDT/XSDT → FADT,取 PM1a_CNT;`poweroff` 写 SLP_TYPa=5|SLP_EN(回退 QEMU 0x604/0xB004),`reboot` 走 8042 复位线。校验所有表指针落在恒等映射 RAM 内,避免 SeaBIOS 表在 RAM 顶端保留区导致内核页故障
+- [x] ACPI:RSDP(EBDA/0xE0000) → RSDT/XSDT → FADT,取 PM1a_CNT;`poweroff` 写 SLP_TYPa=5|SLP_EN(回退 QEMU 0x604/0xB004),`reboot` 走 8042 复位线。表头按 36 字节标准布局解析(旧版结构体偏移错误导致 FADT/MADT 永远找不到),表指针允许 4 字节对齐,ACPI 表位于可用 RAM 之上的保留尾部,读取前按需 `mm_map_page` 恒等映射
 - [x] 基础音频:Intel 82801AA AC'97(QEMU `-device AC97`),NAM/NABM 双 I/O BAR,冷复位 + 主/PCM 音量 0dB + 48kHz,32 项描述符环 + 64KB 静态缓冲的 440Hz 方波;tick 检测 DCH 重新挂环,`sound`/`sound off`/`sound info`,`tools/test_audio.py` 校验 DMA 位置推进
-- [ ] UEFI 引导、USB HID/存储、SMP/APIC 未实现(远期)
+- [x] SMP/APIC:LAPIC 映射并启用(SVR)、ACPI MADT 解析(首个 I/O APIC 地址 + 启用 CPU 的 APIC id)、真实模式跳板(0x8000/参数块 0x7F00)执行 INIT-SIPI-SIPI 启动 AP,AP 在 `ap_entry` 自旋心跳;`cpus` 打印 LAPIC/IOAPIC 与心跳,`tools/test_smp.py` 在 `-smp 2` 下校验 2 CPU、心跳推进与 90 项自检;BSP 仍用 PIC 处理外设中断
+- [ ] UEFI 引导、USB HID/存储 未实现(远期)
