@@ -79,11 +79,16 @@ foreach ($f in $files) {
     Copy-Item $src (Join-Path $Stage $f)
 }
 
-foreach ($d in @("src", "include", "user")) {
+foreach ($d in @("src", "include", "user", "efi")) {
     Copy-Item (Join-Path $Root $d) (Join-Path $Stage $d) -Recurse
 }
 New-Item -ItemType Directory -Force -Path "$Stage\tools" | Out-Null
 Get-ChildItem "$Root\tools" -File -Filter "*.py" | Copy-Item -Destination "$Stage\tools"
+
+# UEFI boot artifacts (BOOTIA32.EFI + startup.nsh) when the loader was built.
+if (Test-Path "$BuildDir\esp\EFI\BOOT\BOOTIA32.EFI") {
+    Copy-Item "$BuildDir\esp" (Join-Path $Stage "esp") -Recurse
+}
 
 # ---------------- package ----------------
 if (Test-Path $Zip) { Remove-Item -Force $Zip }

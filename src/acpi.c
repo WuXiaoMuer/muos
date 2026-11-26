@@ -113,7 +113,16 @@ bool_t acpi_init(void) {
     rsdt_len_s = 0;
     rsdt_is64 = false;
 
-    uint32_t rsdp = rsdp_search();
+    /* The UEFI loader leaves the RSDP physical address at 0x6F20 (the VBE
+     * descriptor occupies 0x6F00-0x6F1B). BIOS boots leave junk there, so
+     * only accept a 16-byte-aligned pointer with a valid signature. */
+    uint32_t rsdp = 0;
+    uint32_t hint = *(volatile uint32_t*)0x6F20u;
+    if (hint && !(hint & 0xFu) && ram_ok(hint, 36) &&
+        memcmp((const void*)hint, "RSD PTR ", 8) == 0 &&
+        sum_ok((const uint8_t*)hint, 20))
+        rsdp = hint;
+    if (!rsdp) rsdp = rsdp_search();
     if (!rsdp || !ram_ok(rsdp, 36)) return false;
 
     uint8_t rev = *(volatile uint8_t*)(rsdp + 15);

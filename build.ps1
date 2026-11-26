@@ -1,4 +1,4 @@
-# build.ps1 - MuOS Windows local build script (v0.2)
+﻿# build.ps1 - MuOS Windows local build script (v0.2)
 param(
     [switch]$Run,
     [switch]$Iso,
@@ -493,6 +493,43 @@ if (Test-OutputFresh "$BuildDir\kernel.elf" ($AllObj + @("$PSScriptRoot\linker.l
 Write-Host ""
 Write-Host "[Build SUCCESS] build\kernel.elf generated" -ForegroundColor Green
 Write-Host ""
+
+# ======================== UEFI loader (IA32) ========================
+Write-Host ">>> [$step] Building UEFI loader (BOOTIA32.EFI) ..." -ForegroundColor Cyan
+$KernelFlat = "$BuildDir\kernel_flat.bin"
+& $OBJCOPY -O binary "$BuildDir\kernel.elf" $KernelFlat
+if ($LASTEXITCODE -ne 0) { throw "objcopy kernel flat failed" }
+$MingwGcc = Find-Tool "x86_64-w64-mingw32-gcc" @(
+    "D:\mingw\w64devkit\bin\x86_64-w64-mingw32-gcc.exe")
+$MingwObjcopy = Find-Tool "x86_64-w64-mingw32-objcopy" @(
+    "D:\mingw\w64devkit\bin\x86_64-w64-mingw32-objcopy.exe")
+if (-not $MingwGcc -or -not $MingwObjcopy) {
+    Write-Host "      [WARN] mingw-w64 (i386pe) not found; skipping EFI loader" -ForegroundColor Yellow
+} else {
+    Push-Location $BuildDir
+    & $MingwObjcopy -I binary -O pe-i386 -B i386 kernel_flat.bin kernel_flat_pe.o
+    Pop-Location
+    if ($LASTEXITCODE -ne 0) { throw "objcopy kernel blob (pe) failed" }
+    $EfiFlags = @("-m32", "-ffreestanding", "-fno-builtin", "-fno-pie",
+                  "-fno-stack-protector", "-fno-zero-initialized-in-bss",
+                  "-fno-common", "-fno-asynchronous-unwind-tables",
+                  "-O2", "-Wall", "-Wno-unused-parameter",
+                  "-I$PSScriptRoot\efi")
+    & $MingwGcc @EfiFlags -c "$PSScriptRoot\efi\main.c" -o "$BuildDir\efi_main.o"
+    if ($LASTEXITCODE -ne 0) { throw "EFI main.c compile failed" }
+    & $MingwGcc -m32 -nostdlib "-Wl,--subsystem,10" "-Wl,-e,_efi_main" `
+        "-Wl,--image-base,0x10000" "-Wl,--enable-reloc-section" `
+        "-Wl,--disable-auto-import" "-Wl,--disable-runtime-pseudo-reloc" `
+        -o "$BuildDir\esp\EFI\BOOT\BOOTIA32.EFI" `
+        "$BuildDir\efi_main.o" "$BuildDir\kernel_flat_pe.o"
+    if ($LASTEXITCODE -ne 0) { throw "EFI loader link failed" }
+    Write-Host "      OK -> build\esp\EFI\BOOT\BOOTIA32.EFI" -ForegroundColor Green
+}
+# The edk2 build in QEMU boots its internal shell when no NVRAM entry exists;
+# a startup.nsh on the ESP launches the loader after the 5s countdown.
+$Startup = "@echo -off`r`nfs0:\EFI\BOOT\BOOTIA32.EFI`r`n"
+Set-Content -Path "$BuildDir\esp\startup.nsh" -Value $Startup -Encoding ASCII
+Write-Host "      OK -> build\esp\startup.nsh" -ForegroundColor Green
 
 # ======================== ISO / Run ========================
 if ($Iso) {

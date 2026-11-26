@@ -64,6 +64,7 @@ muos/
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、test_wm.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
+├── efi/             UEFI(IA32)加载器源码(main.c/efi.h,mingw-w64 编成 BOOTIA32.EFI)
 ├── setup-tools.ps1  自动下载 NASM / QEMU 到 tools\
 ├── linker.ld        链接脚本(内核加载到 1MB)
 ├── run.ps1          构建并启动 QEMU(默认 ISO/VBE,支持 -Kernel/-Disk/-NoBuild)
@@ -143,6 +144,8 @@ python tools\test_virtio.py
 python tools\test_audio.py
 # -smp 2:ACPI MADT + INIT-SIPI-SIPI 启动 AP,校验 2 CPU 与心跳
 python tools\test_smp.py
+# UEFI(OVMF/edk2)启动:BOOTIA32.EFI → GOP/RSDP/内存图 → 内核
+python tools\test_uefi.py
 # 两次启动验证 ATA 与 MuFS 持久化
 python tools\test_ata.py
 # MBR/GPT + FAT32(含长名/子目录)与 ext2 读写挂载
@@ -182,8 +185,24 @@ qemu-system-i386 -kernel build\kernel.elf -m 256M
 |------|------|------|
 | QEMU `-kernel` | Multiboot1 头 | QEMU 直接加载 ELF,boot.s 传 magic/mb_info 给 kernel_main |
 | 光盘 `-cdrom` | El Torito → boot_cd.s | 自研引导扇区:实模式 → A20 → **VBE 800x600x32 线性帧缓冲** → 平坦 GDT → 保护模式 → 拷贝 flat kernel 到 0x100000 → 跳转 |
+| UEFI(OVMF/edk2 IA32) | `BOOTIA32.EFI` → efi/main.c | GOP 帧缓冲 + EFI 内存图 + RSDP → 退出 boot services → 转成 Multiboot info → 拷内核到 0x100000 → 按 Multiboot 约定跳转 |
 
 **布局约束**:内核入口 `start` 必须位于镜像第一个字节(boot.s 用 `jmp real_start` 跨过内联的 multiboot 头)。ISO 路径把 flat binary 拷到 0x100000 后直接跳过去,若 multiboot 头排在最前就会把魔数当指令执行。Multiboot1 规范只要求头在镜像前 8KB 内,`jmp` 跨头方案同时满足两条路径。
+
+### UEFI 启动
+
+`build.ps1` 用 mingw-w64(PE 目标)把 [efi/main.c](file:///e:/github/muos/efi/main.c) 编成 `build\esp\EFI\BOOT\BOOTIA32.EFI`,内核 flat image 以二进制块嵌入其中。加载器:
+
+- 通过 `LocateProtocol(EFI_GRAPHICS_OUTPUT_PROTOCOL)` 取当前模式,把帧缓冲基址/分辨率/pitch 写进 `0x6F00` 的 `VBE1` 描述符(与 boot_cd.s 同一布局),内核因此照常启用像素帧缓冲
+- 从 ConfigurationTable 取 ACPI RSDP,写到 `0x6F20`(`acpi.c` 会先验证签名再使用,BIOS 路径的垃圾值不会误判)
+- `GetMemoryMap` → `ExitBootServices` → 把 EFI 描述符转换成 Multiboot mmap(写 `0x72000`,info 在 `0x70000`),再把内核拷到 `0x100000`,EAX=0x2BADB002、EBX=mb_info,并按 Multiboot 约定跳转
+- 日志直接写 COM1;QEMU 用 `edk2-i386-code.fd` + 可写 vars 盘,ESP 用 `-drive file=fat:rw:build/esp` 合成,`build\esp\startup.nsh` 自动启动 loader
+
+```powershell
+python tools\test_uefi.py    # edk2 IA32 + BOOTIA32.EFI:GOP/RSDP/内存图 → 内核 90 项自检 + 网络
+```
+
+UEFI 构建需要 `x86_64-w64-mingw32-gcc/gcc-objcopy`(w64devkit 即可,`-m32` 输出 i386 PE);缺失时 build.ps1 只跳过 EFI 加载器。
 
 **Higher-half**:内核链接在 0xC0100000、物理装载在 0x100000(`AT(ADDR - 0xC0000000)`),ELF 入口 `entry_phys = 0x100000`。`boot.s` 在关分页的物理地址上先建自举页目录(identity 0..8MB + `PDE[768]` 映射物理 0..4MB),打开分页后用绝对地址跳到高半区;`mm_init` 再把全部 RAM 别名到 0xC0000000(1GB 上限恰好是 256 个 PDE)。内核代码、静态数据、页表/heap 都在高地址运行。
 

@@ -17,6 +17,7 @@
 #include "proc.h"
 #include "irq.h"
 #include "pic.h"
+#include "apic.h"
 
 #define RX_SIZE 32768u
 #define TX_MAX  1792u
@@ -2717,10 +2718,13 @@ bool_t net_init(void) {
     /* Optional IRQ mode. The BIOS/QEMU must route the PCI interrupt pin to a
      * PIC line (config space 0x3C); when it does, the device raises an IRQ
      * and the drain moves to the next tick instead of relying on blind
-     * polling. Without a line the per-tick poll below stays in charge. */
+     * polling. With application processors online the 8259 delivers ExtINT
+     * to whichever CPU it picks, and APs run with interrupts disabled, so a
+     * level-triggered NIC IRQ can be lost on an AP; multi-CPU boots therefore
+     * keep the per-tick poll (which is interrupt-free and AP-safe). */
     uint8_t iline = (uint8_t)(pci_read32(net_bus, net_slot, net_func, 0x3C)
                               & 0xFF);
-    if (iline > 0 && iline < 16) {
+    if (iline > 0 && iline < 16 && smp_cpus() <= 1) {
         if (driver == NET_DRV_RTL8139) {
             outw(io_base + R_IMR, 0x0005);            /* ROK | TOK */
         } else if (driver == NET_DRV_E1000) {
@@ -2737,7 +2741,11 @@ bool_t net_init(void) {
         serial_write(num);
         serial_write(" enabled\n");
     } else {
-        serial_write("[net] no PCI IRQ line, polling mode\n");
+        if (iline > 0 && iline < 16) {
+            serial_write("[net] SMP online, NIC stays in polling mode\n");
+        } else {
+            serial_write("[net] no PCI IRQ line, polling mode\n");
+        }
     }
 
     if (tcp_reorder_selftest())

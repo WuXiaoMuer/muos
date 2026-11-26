@@ -197,7 +197,15 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     /* 6b2. ACPI FADT (PM1a control; independent of the disk) */
     acpi_init();
 
-    /* 6c. Network card (RTL8139, or Intel E1000) + minimal IPv4 stack */
+    /* 6c. SMP: local APIC, I/O APIC and application processors */
+    if (smp_init()) {
+        vga_print("[OK] SMP: application processors online\n");
+    } else {
+        vga_print("[--] SMP: single CPU\n");
+        serial_write("[smp] single CPU\n");
+    }
+
+    /* 6d. Network card (RTL8139, or Intel E1000) + minimal IPv4 stack */
     if (net_init()) {
         vga_print("[OK] Network: ");
         vga_print(net_driver_name());
@@ -208,7 +216,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         serial_write("[WARN] no supported network card\n");
     }
 
-    /* 6d. AC'97 audio (QEMU -device AC97) */
+    /* 6e. AC'97 audio (QEMU -device AC97) */
     if (audio_init()) {
         vga_print("[OK] Audio: AC'97 48kHz stereo\n");
     } else {
@@ -225,14 +233,6 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         serial_write("[OK] PS/2 mouse\n");
     } else {
         vga_print("[WARN] PS/2 mouse unavailable\n");
-    }
-
-    /* 8b. SMP: local APIC, I/O APIC and application processors */
-    if (smp_init()) {
-        vga_print("[OK] SMP: application processors online\n");
-    } else {
-        vga_print("[--] SMP: single CPU\n");
-        serial_write("[smp] single CPU\n");
     }
 
     /* 9. Multitasking */
