@@ -27,6 +27,7 @@
 #include "swap.h"
 #include "acpi.h"
 #include "net.h"
+#include "audio.h"
 #include "fb.h"
 #include "task.h"
 #include "shell.h"
@@ -43,6 +44,8 @@ static void timer_handler(registers_t* regs) {
     /* Net is polled (RTL8139 has no IRQ here), so drive it from the tick:
      * this lets a process blocked in accept() receive its SYN/ACK. */
     net_tick();
+    /* AC'97 bus master stops at LVI; keep the tone descriptor list armed. */
+    audio_tick();
     /* Alarms and blocked-poll timeouts for every process. */
     proc_tick_all();
     /* Round-robin preemption between Ring3 processes (no-op in kernel). */
@@ -202,6 +205,13 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     } else {
         vga_print("[WARN] No supported network card (RTL8139/E1000)\n");
         serial_write("[WARN] no supported network card\n");
+    }
+
+    /* 6d. AC'97 audio (QEMU -device AC97) */
+    if (audio_init()) {
+        vga_print("[OK] Audio: AC'97 48kHz stereo\n");
+    } else {
+        serial_write("[audio] no AC'97 codec\n");
     }
 
     /* 7. Keyboard */

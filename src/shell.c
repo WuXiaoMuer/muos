@@ -23,6 +23,7 @@
 #include "acpi.h"
 #include "swap.h"
 #include "wm.h"
+#include "audio.h"
 
 /* ── Types ────────────────────────────── */
 #define CMD_MAX   128
@@ -106,6 +107,7 @@ static const cmd_doc_t cmd_docs[] = {
     {"ext2cat","","","<file>","print an ext2 file",G_DISK},
     {"ext2write","","","<file> <text>","create/overwrite an ext2 file",G_DISK},
     {"swap","","","","page swap status (ATA disk tail)",G_DISK},
+    {"sound","","","[off]","play the AC'97 440Hz test tone",G_DISK},
     {"swaptest","","","","evict and fault a page back in",G_DISK},
     {"swapstress","","","","evict/fault 600 pages (stress)",G_DISK},
     /* graphics */
@@ -418,6 +420,19 @@ static void cmd_ext2write(char**a,int n){
     serial_write("[ext2] write ok\n");
 }
 
+static void cmd_sound(char**a,int n){
+    if(!audio_present()){
+        vga_print("sound: no AC'97 codec\n");
+        serial_write("[audio] unavailable\n");
+        return;
+    }
+    if(n>1 && streq(a[1],"off")){ audio_stop(); vga_print("sound: off\n"); return; }
+    if(n>1 && streq(a[1],"info")){ audio_status(); vga_print("sound: info dumped to serial\n"); return; }
+    audio_play_tone();
+    vga_print(audio_is_playing() ? "sound: 440Hz tone playing (sound off to stop)\n"
+                                 : "sound: failed\n");
+}
+
 static void cmd_swap(void){
     if(!swap_enabled()){
         vga_print("swap: disabled (no ATA disk or filesystem occupies it)\n");
@@ -698,6 +713,7 @@ static void execute(void){
     else if(streq(cmd,"ext2ls"))cmd_ext2ls(av,ac);
     else if(streq(cmd,"ext2cat"))cmd_ext2cat(av,ac);
     else if(streq(cmd,"ext2write"))cmd_ext2write(av,ac);
+    else if(streq(cmd,"sound"))cmd_sound(av,ac);
     else if(streq(cmd,"swap"))cmd_swap();
     else if(streq(cmd,"swaptest"))cmd_swaptest();
     else if(streq(cmd,"swapstress"))cmd_swapstress();

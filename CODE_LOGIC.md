@@ -6,7 +6,7 @@
 
 ```
 启动(汇编)          内核入口              硬件抽象                系统服务              用户可见
-boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(38 个命令名)
+boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(39 个命令名)
 boot_cd.s           初始化序列            pit keyboard mouse         string.c fs.c      editor.c
 isr_stubs.s                              vga serial rtc ata         task.c test.c      win7.c(桌面)
                                                                       tss/elf/proc/syscall/user → user/hello.c
@@ -117,6 +117,13 @@ mm_init 末尾:for pfn in [0, total_pages):
 - 自动化:IRQ0 每 10 tick 检查 `mm_get_free_pages() < 128`,由 `proc_swap_out_one` 轮转扫描 8 个进程的用户窗口,最多换出 8 页;COW 共享页、zombie/free 进程跳过。
 - fork 前 `mm_clone_user_pd` 会把父进程的交换页先读回,避免父子共享同一个槽;exec/进程回收会 `swap_free_slot` 释放槽。
 - `swaptest` 用临时页目录完成“写入 → 换出(校验帧归还与槽释放) → 缺页读回(逐字节比对)”闭环;`swapstress` 在 3 个临时页目录各处理 200 页(共 600 页),校验全部槽占用、逐页读回内容与槽位归零。`tools/test_ata.py` 两次启动要求 `SWAP-OK`,boot1 还要求 `SWAP-STRESS-OK`。
+
+### 4.6 音频(audio.c,AC'97)
+
+- Intel 82801AA(`8086:2415`,QEMU `-device AC97`)两个 I/O BAR:BAR0 = NAM 混音器、BAR1 = NABM 总线主控;`pci_enable_io_busmaster` 后先经 `GLOB_CNT(0x2C)` 冷复位并轮询 `GLOB_STA(0x30)` 的 PCR(bit8),再对 NAM 写 warm reset、master/PCM-out 音量 0dB、PCM 采样率 48kHz。
+- PCM 输出用 32 项描述符表(`{u32 addr; u16 len; u16 flags}`,最后一项 BUP)指向 64KB 静态缓冲,内容是 48kHz/16bit/立体声的 440Hz 方波(109 样本周期);`PO_CR(0x1B).RPBM` 启动。
+- **总线主控不会自动回绕**:CIV 到达 LVI 后置 DCH 并停住(首版只播 0.34 秒且 WAV 无数据的原因),因此 `audio_tick()` 在 100Hz tick 里检查 `PO_SR.bit0`,一停就重新写 BDBAR/LVI 并重启 DMA;`sound info` 打印 CR/SR/CIV/PICB/GLOB_STA,`tools/test_audio.py` 用两次采样证明 DMA 位置在推进且没有 DCH/FIFO 错误。
+- 命令:`sound` 播放、`sound off` 停止、`sound info` 串口诊断。
 
 ## 五、字符串库(string.c)
 标准名 `memset/memcpy/memmove/memcmp/strlen/strcmp/strncmp/strcpy/strncpy + u32_to_dec`:
