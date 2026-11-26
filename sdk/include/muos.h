@@ -1,6 +1,11 @@
 #ifndef MUOS_SDK_H
 #define MUOS_SDK_H
 
+typedef unsigned int   uint32_t;
+typedef int            int32_t;
+typedef unsigned char  uint8_t;
+typedef unsigned short uint16_t;
+
 /* Minimal MuOS SDK: Linux i386 syscall ABI (eax=nr, ebx/ecx/edx args). */
 
 static inline int muos_syscall0(int nr) {

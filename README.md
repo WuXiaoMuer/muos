@@ -64,7 +64,7 @@ muos/
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
-│                    test_apps.py、
+│                    test_apps.py、test_wasm.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -166,6 +166,8 @@ python tools\test_sdk.py
 python tools\test_mpkg.py
 # 应用集:把真实 glibc coreutils 作为包安装,重启后无模块直接运行
 python tools\test_apps.py
+# WASM MVP:手写 hello.wasm 经内置解释器执行(WASI fd_write)
+python tools\test_wasm.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -236,6 +238,18 @@ exec uname -a
 - 重启后**不再需要任何 `-initrd` 模块**:内核从 MuFS 的 `/lib/ld-linux.so.2` 解析 `PT_INTERP`,glibc 再从 `/lib/libc.so.6` 链接。
 - `exec` 现在支持多个参数(`head -n 1 file`)并对裸命令名做 PATH 查找:先 `bin/<name>`,再遍历 `/opt/<pkg>/bin/<name>`。
 - `test_apps.py` 校验两个包安装、`echo/cat/head/wc/uname` 输出、第二次启动无模块仍可运行。
+
+## WASM MVP
+
+`sdk/examples/wasm.c` 是用户态 WebAssembly 解释器种子(约 330 行),`tools/mkwasm.py` 生成一个 130 字节的 hello 模块:
+
+```powershell
+python tools\test_wasm.py     # 输出 HELLO-WASM / WASM-OK
+```
+
+- 支持 MVP 子集:type/import/function/memory/export/code/data 段,I32 const/local/load/store/add/sub/mul/and/or/xor、call、drop、return、end;单页 64KB 线性内存。
+- 唯一导入 `wasi_snapshot_preview1.fd_write`,直接映射到 MuOS 的 `write`。
+- 尚未支持:浮点、控制流(block/loop/br/if)、表与间接调用、WASI 文件预打开、JIT。
 
 ## 两条启动路径
 
