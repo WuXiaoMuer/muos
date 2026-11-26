@@ -47,5 +47,7 @@ char keyboard_getchar(void);        /* Blocking read */
 char keyboard_peek(void);           /* Non-destructive peek, 0 if empty */
 bool_t keyboard_haschar(void);        /* Check if buffer has data */
 void keyboard_flush(void);          /* Clear input buffer */
+/* Inject a character from a secondary input device (USB HID keyboard). */
+void keyboard_push_char(char c);
 
 #endif

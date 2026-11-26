@@ -25,6 +25,7 @@
 #include "wm.h"
 #include "audio.h"
 #include "apic.h"
+#include "usb.h"
 
 /* ── Types ────────────────────────────── */
 #define CMD_MAX   128
@@ -110,6 +111,7 @@ static const cmd_doc_t cmd_docs[] = {
     {"swap","","","","page swap status (ATA disk tail)",G_DISK},
     {"sound","","","[off]","play the AC'97 440Hz test tone",G_DISK},
     {"cpus","","","","local APIC / I/O APIC and AP heartbeats",G_SYS},
+    {"usb","","","","UHCI devices and HID report counter",G_SYS},
     {"swaptest","","","","evict and fault a page back in",G_DISK},
     {"swapstress","","","","evict/fault 600 pages (stress)",G_DISK},
     /* graphics */
@@ -420,6 +422,24 @@ static void cmd_ext2write(char**a,int n){
     vga_print("[ext2] wrote "); vga_print_dec((uint32_t)r);
     vga_print(" bytes to "); vga_print(a[1]); vga_putchar('\n');
     serial_write("[ext2] write ok\n");
+}
+
+static void cmd_usb(void){
+    if(!usb_present()){
+        vga_print("usb: no UHCI controller\n");
+        serial_write("[usb] none\n");
+        return;
+    }
+    vga_print("usb: "); vga_print_dec((uint32_t)usb_devices());
+    vga_print(" device(s), "); vga_print(usb_vendor());
+    vga_print(", reports "); vga_print_dec(usb_reports());
+    vga_print(", port "); vga_print_hex(usb_port_status()); vga_putchar('\n');
+    serial_write("[usb] devices="); { char b[12];
+        u32_to_dec(b,(uint32_t)usb_devices()); serial_write(b); }
+    serial_write(" reports="); { char b[12];
+        u32_to_dec(b,usb_reports()); serial_write(b); }
+    serial_write(" vendor="); serial_write(usb_vendor());
+    serial_write("\n");
 }
 
 static void cmd_cpus(void){
@@ -745,6 +765,7 @@ static void execute(void){
     else if(streq(cmd,"ext2cat"))cmd_ext2cat(av,ac);
     else if(streq(cmd,"ext2write"))cmd_ext2write(av,ac);
     else if(streq(cmd,"cpus"))cmd_cpus();
+    else if(streq(cmd,"usb"))cmd_usb();
     else if(streq(cmd,"sound"))cmd_sound(av,ac);
     else if(streq(cmd,"swap"))cmd_swap();
     else if(streq(cmd,"swaptest"))cmd_swaptest();

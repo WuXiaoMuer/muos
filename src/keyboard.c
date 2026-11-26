@@ -84,6 +84,15 @@ static void kbd_buf_put(char c) {
     }
 }
 
+/* Inject a character from another input device (USB HID keyboard). */
+void keyboard_push_char(char c) {
+    if (c == '\b' || c == '\t' || c == '\n' || c >= 0x20) {
+        uint32_t flags = kbd_lock();
+        kbd_buf_put(c);
+        kbd_unlock(flags);
+    }
+}
+
 /* Process a single scancode byte. Called from both IRQ and polling path. */
 static void kbd_process_scancode(uint8_t scancode) {
     /* Critical section so the ring-buffer indices cannot be torn

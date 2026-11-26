@@ -29,6 +29,7 @@
 #include "net.h"
 #include "audio.h"
 #include "apic.h"
+#include "usb.h"
 #include "fb.h"
 #include "task.h"
 #include "shell.h"
@@ -47,6 +48,8 @@ static void timer_handler(registers_t* regs) {
     net_tick();
     /* AC'97 bus master stops at LVI; keep the tone descriptor list armed. */
     audio_tick();
+    /* USB HID interrupt endpoint: re-arm and drain reports. */
+    usb_tick();
     /* Alarms and blocked-poll timeouts for every process. */
     proc_tick_all();
     /* Round-robin preemption between Ring3 processes (no-op in kernel). */
@@ -233,6 +236,13 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         serial_write("[OK] PS/2 mouse\n");
     } else {
         vga_print("[WARN] PS/2 mouse unavailable\n");
+    }
+
+    /* 8c. USB: UHCI controller + HID boot keyboard */
+    if (usb_init()) {
+        vga_print("[OK] USB: ");
+        vga_print(usb_vendor());
+        vga_print("\n");
     }
 
     /* 9. Multitasking */

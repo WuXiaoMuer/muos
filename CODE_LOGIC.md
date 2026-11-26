@@ -6,7 +6,7 @@
 
 ```
 启动(汇编)          内核入口              硬件抽象                系统服务              用户可见
-boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(40 个命令名)
+boot.s          →   kernel.c         →   gdt/idt/isr/pic/irq  →  mm.c  kheap.c  →  shell.c(41 个命令名)
 boot_cd.s           初始化序列            pit keyboard mouse         string.c fs.c      editor.c
 isr_stubs.s                              vga serial rtc ata         task.c test.c      win7.c(桌面)
                                                                       tss/elf/proc/syscall/user → user/hello.c
@@ -138,6 +138,15 @@ mm_init 末尾:for pfn in [0, total_pages):
 - 跳板在 16 位实模式里用寄存器寻址(`lgdt [bx+0x30]`)避免 16 位重定位,开 PE 后用 `66 EA` 手工编码远跳(偏移按运行地址 0x8000 计算),再在 32 位里装载 CR3/CR0.PG、切到高半区栈并 `call` `ap_entry`。
 - AP 停在 `ap_entry` 里循环 `pause` 并累加心跳;`cpus` 打印 CPU 总数、LAPIC/IOAPIC 地址与每 AP 心跳,`tools/test_smp.py` 在 `-smp 2` 下校验启动横幅、2 CPU、心跳递增以及 90 项自检仍全通过。
 - 限制:AP 关中断且不参与调度;8259 的 ExtINT 可能落到 AP 导致设备中断丢失,所以多核下网卡退回轮询(`smp_cpus()>1` 时不再注册 IRQ handler)。真正的多核中断分发需要把外设改走 I/O APIC 并给 AP 建立 IDT/开启中断。
+
+### 4.8 USB(UHCI + HID 键盘,usb.c)
+
+- 控制器:PIIX3 UHCI(`8086:7020`,ISA 桥的 function 2,所以 `pci_find` 必须扫全部功能),BAR4 为 I/O 空间;`USBCMD` 写 HCRESET 复位 → `USBSTS` 清 0x3F → `SOFMOD=64` → 1024 项帧列表(`ctrl_qh → int_qh → idle_qh` 链,每帧 1ms)→ 写 `FLBASEADD` 后 `CMD=RS`。
+- 端口:`PORTSC` 里 PED/EN 是软件回写位,写 0 会关端口,因此复位流程是"清 PR 边沿 → 置 PR 60ms → 清 PR 同时回写 PED 并清 CSC/ENC",再轮询 PED;QEMU 在控制器复位后不会重新给出低速位,故实际枚举靠"先探测哪个地址能应答"处理固件遗留地址。
+- 控制传输:每条请求构造 setup/data/status TD 链,数据按端点 0 的 max packet 分包、数据翻转位从 1 开始交替,status 用反方向 PID DATA1;TD/QH 低 4 位标志(T/Q)与 16 字节对齐是 QEMU 接受的前提。
+- **两个关键编码**(首版全部 STALL 的根因):UHCI token 的 max-length 字段与 TD 状态里的 actual-length 都是 `N-1`(QEMU 用 `((token>>21)+1)&0x7ff` 解码);`wValue` 是小端,低字节为描述符索引、高字节才是类型(首版写成"类型在前"导致设备回 `unknown type 0`)。
+- HID:配置描述符里找 HID 接口的 interrupt-IN 端点,`SET_PROTOCOL(0)`/`SET_IDLE(0)` 后每个 PIT tick 用单 TD 重新挂载(`element = td`),完成则按实际长度解析 6 字节 keycode 数组,与上次报告比较只上报新按下的键,经 `keyboard_push_char` 写入 PS/2 键盘环形缓冲。
+- `usb` 命令打印设备数/HID 报告计数/端口状态;`tools/test_usb.py`(`-usb -device usb-kbd`)断言枚举、`HID boot keyboard ready` 与注入按键后的报告计数增长。
 
 ## 五、字符串库(string.c)
 标准名 `memset/memcpy/memmove/memcmp/strlen/strcmp/strncmp/strcpy/strncpy + u32_to_dec`:
@@ -323,11 +332,11 @@ USER_SIGTRAMP = 0x08847000
 - SMEP:开分页后读 CPUID leaf0 最大叶号,leaf7.0 EBX bit7 置位时把 CR4 bit20 置 1;内核不执行用户页。
 - 弱 ASLR:`build_user_stack` 用 PIT tick 让栈顶下移 0..7 页;同时在栈上生成 16 字节随机数并以 `AT_RANDOM(25)` 传给 ld-mu,ld-mu 用它把首个共享库基址从 `0x08400000` 偏移 0..31 页。
 - ACPI:扫描 EBDA(0x40E 段)与 `0xE0000–0xFFFFF` 找 `RSD PTR `(校验 20 字节和),读 RSDT/XSDT 指针,遍历表项找 `FACP`(FADT)与 `APIC`(MADT)。表头按 36 字节标准布局解析(`sig[4]/length/...`,旧版结构体把 length 读到偏移 16 导致表项数变成垃圾、FADT 永远找不到),表指针只要求 4 字节对齐(QEMU 的表如 0x0FFE2384 并非 16 字节对齐)。SeaBIOS 把表放在可用 RAM 之上的保留尾部,`ram_ok` 先查 `mm_virt_to_phys`,未映射就按需 `mm_map_page` 恒等映射,因此可以安全解引用。`poweroff` 向 PM1a 控制块写 `SLP_TYPa=5<<10 | SLP_EN(bit13)`,无 FADT 时回退 QEMU 端口 0x604/0xB004;`reboot` 走 8042 0xFE。
-- 未实现:UEFI、USB HID/存储;权限只覆盖 owner/group/other 的 rwx 与 root 绕过,无 ACL/能力集。
+- 未实现:USB 存储、hub 与热插拔;权限只覆盖 owner/group/other 的 rwx 与 root 绕过,无 ACL/能力集。
 
 ## 八、Shell / FS / 桌面
 
-- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;40 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整 64KB 文件。
+- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;41 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整 64KB 文件。
 - **fs.c**:16 文件槽 × 64KB + 16 目录槽;路径是相对 root 的多级字符串(如 `tmp/x`),`fs_mkdir/fs_rmdir/fs_dir_get/fs_parent_is_dir` 支持子目录、非空目录拒绝与直接子项枚举。文件槽位带 `refs` 与 `deleted` 标志:unlink 时若仍有 fd 打开则清空名字但保留数据,最后一个 `fs_unref` 才释放槽位;`fs_rename_dir` 整棵子树改名(先校验全部新名字长度、拒绝目标已存在/移入自身)。`fs_read_at/fs_write_at/fs_fd_truncate` 供系统调用层按偏移读写,`fs_rename` 可跨目录改名/覆盖(重名校验、父目录校验、内容保留)。
 - **MuFS 持久化(同一文件底部)**:磁盘布局 = 扇区 0 超级块(`MUFS` 魔数/版本/generation)、扇区 2–5 文件元数据表(16×88B)、扇区 6–8 目录元数据表(16×68B)、扇区 16 起 16 个 64KB 数据槽。`fs_persist_mount()` 在 `fs_init` 后调用:魔数/版本/槽参数匹配则读入命名空间与文件体,否则格式化为空;之后每个变更点(`create/write(_at)/truncate/delete/rename*/mkdir/rmdir/set_times/unref 释放`)调用 `persist_meta()` 并只写涉及的数据扇区(`persist_slot/persist_slot_range`)。`persist_meta()` 现在是写前日志提交:先把 meta/dir 副本写到扇区 10–12/13–15,再写扇区 9 的日志头(`MULJ` + generation),然后写真实元数据(扇区 2–4/6–8),最后清零日志头。`fs_persist_mount()` 在读取真实表之前先检查扇区 9:若日志头有效,就把副本重放回真实位置并清头,避免掉电时只写了一半的元数据。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部已用槽;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。槽位在最后一个 fd 关闭(`fs_unref`)且已删除时立即回收。
 - **editor.c**:128 行 × 79 列全屏编辑器;静态 10KB IO 缓冲(修复旧版 1KB 存盘截断),^S 保存 ^R 重载,PgUp/PgDn 翻页;运行时隐藏硬件光标、用反色单元作光标。
