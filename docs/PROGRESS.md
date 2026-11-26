@@ -17,13 +17,13 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 
 | 指标 | 当前值 | 统计口径 |
 |---|---|---|
-| 源码行数 | **28,792 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
+| 源码行数 | **28,833 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
 | 内核 C 源 | **43 个 `.c`** | `src/*.c` |
 | 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **14 套** | `tools/test_*.py`(ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/uefi/usb/virtio/wm),另加 `verify_release.py` |
-| 工具链/包管理 | `sdk/`(SDK)+ `mkmpk.py` + MuOS 内 `mpkg`(install/list/info/remove) | `test_sdk.py`、`test_mpkg.py` |
+| 自动化测试脚本 | **15 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/uefi/usb/virtio/wm),另加 `verify_release.py` |
+| 工具链/包管理 | `sdk/`(SDK)+ `mkmpk.py`(MPK1 v2)+ MuOS 内 `mpkg`;真实 glibc coreutils 应用集 | `test_sdk.py`、`test_mpkg.py`、`test_apps.py` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
 > 代码行数不含 `build/` 产物与第三方测试物料(`build/glibc/files/*`、`build/alpine/files/*`)。
@@ -134,13 +134,24 @@ RESULT: PASS
 
 ---
 
+## 4C. P2 应用集(真实 glibc coreutils,同日)
+
+- `tools/test_apps.py` 打包并安装两个 MPK:
+  - `glibc-runtime`: `ld-linux.so.2` + `libc.so.6`,前缀 `/`(安装到 MuFS `/lib`)。
+  - `coreutils`: `echo cat pwd uname head wc true false`,前缀 `/opt/coreutils`。
+- 重启后**不需要任何 `-initrd` 模块**:`exec echo / cat / head / wc / uname` 全部由 MuFS 中的 glibc 运行时启动。
+- 内核 shell 的 `exec` 升级为多参数 + PATH 查找(`bin/<name>`、`/opt/*/bin/<name>`)。
+- `test_apps.py` 10 项检查全 PASS(boot1 安装/运行、boot2 无模块运行、无 fault)。
+
+---
+
 ## 5. 与「Linux 级别」的距离(估算,按三层)
 
 | 层次 | 完成度(估计) | 说明 |
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
 | **内核功能对齐** | ~25% | 有抢占调度、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、XMM 上下文切换、权限/能力模型 |
-| **生态对齐** | ~7% | 有 SDK、MPK1 包格式与 `mpkg` 安装/卸载;缺:依赖解析与仓库索引、签名、PATH 安装、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
+| **生态对齐** | ~10% | 有 SDK、MPK1 v2 包格式、`mpkg` 安装/卸载,并已把**真实 glibc 运行时与 coreutils** 作为包安装运行;缺:依赖解析与仓库索引、签名、PATH 之外的启动器/桌面集成、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
 

@@ -64,6 +64,7 @@ muos/
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
+│                    test_apps.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -163,6 +164,8 @@ python tools\test_glibc.py
 python tools\test_sdk.py
 # 包管理器:mkmpk 打包 → mpkg 安装到 /opt → 重启后运行/列出/卸载
 python tools\test_mpkg.py
+# 应用集:把真实 glibc coreutils 作为包安装,重启后无模块直接运行
+python tools\test_apps.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -211,10 +214,28 @@ python tools\mkmpk.py build\pkgroot build\pkg\hello-1.0.mpk hello-1.0
 python tools\test_mpkg.py     # 安装 → 运行 → 重启 → 列出/查看/卸载
 ```
 
-- 包格式 **MPK1**:32 字节包头(magic/版本/条目数/包名)+ 每项 64 字节(48 字节相对路径、大小、权限、FNV-1a 校验)+ 文件数据。
-- 安装布局:`/opt/<name>/<path>`(避开只读虚拟 `/usr/bin`),清单写到 `/pkg/<name>.list`;`mpkg install/list/info/remove [root]` 的 `root` 可指向 `/ext2` 等挂载点。
+- 包格式 **MPK1 v2**:56 字节包头(magic/版本/条目数/**包名**/**安装前缀**)+ 每项 64 字节(48 字节相对路径、大小、权限、FNV-1a 校验)+ 文件数据。
+- 安装布局:`<root><prefix>/<path>`;默认前缀 `/opt/<name>`,`mkmpk.py ... name /` 可装系统包(如 glibc 运行时到 `/lib`),`/opt/<name>` 避开只读虚拟 `/usr/bin`;清单写到 `/pkg/<name>.list`。
+- `mpkg install/list/info/remove [root]` 的 `root` 可指向 `/ext2` 等挂载点。
 - 测试覆盖:安装 4 项、从 `/opt/hello-1.0/bin/hello` 运行、重启后仍可运行、`list/info/remove` 生效、清单删除后 `info` 返回未安装。
-- 尚未实现:依赖解析/版本约束、签名与仓库索引、安装到 `/usr/bin`(虚拟目录只读)。
+- 尚未实现:依赖解析/版本约束、签名与仓库索引。
+
+## 应用集(真实 glibc coreutils 作为包)
+
+`tools/test_apps.py` 把 Debian 12 i386 的 **glibc 运行时**(`ld-linux.so.2` + `libc.so.6`,前缀 `/`)和 **coreutils 子集**(`echo cat pwd uname head wc true false`,前缀 `/opt/coreutils`)打成两个 `.mpk`,安装进 MuFS 后直接运行:
+
+```text
+execmod 0 install /lib/glibc-runtime.mpk
+execmod 0 install /lib/coreutils.mpk
+exec echo APPS-OK        → APPS-OK
+exec cat /notes.txt      → MuOS v1.3 - x86 Microkernel ...
+exec head -n 1 /notes.txt
+exec uname -a
+```
+
+- 重启后**不再需要任何 `-initrd` 模块**:内核从 MuFS 的 `/lib/ld-linux.so.2` 解析 `PT_INTERP`,glibc 再从 `/lib/libc.so.6` 链接。
+- `exec` 现在支持多个参数(`head -n 1 file`)并对裸命令名做 PATH 查找:先 `bin/<name>`,再遍历 `/opt/<pkg>/bin/<name>`。
+- `test_apps.py` 校验两个包安装、`echo/cat/head/wc/uname` 输出、第二次启动无模块仍可运行。
 
 ## 两条启动路径
 

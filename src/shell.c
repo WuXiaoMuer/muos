@@ -584,15 +584,56 @@ static void cmd_execmod(char**a,int n){
     mm_free_pages(copy,pages);
     vga_setcolor(vga_entry_color(VGA_LIGHT_GREY,VGA_BLACK));
 }
+/* Resolve a bare command name: MuFS /bin, then /opt/<pkg>/bin. */
+static int has_slash_name(const char* s){
+    for(; *s; s++) if(*s=='/') return 1;
+    return 0;
+}
+static void append_name(char* d,const char* s,int max){
+    int n=0;
+    while(d[n]) n++;
+    for(int i=0; s[i] && n+1<max; i++) d[n++]=s[i];
+    d[n]='\0';
+}
+static int find_command(const char* name, char* out, int outsz){
+    char tmp[128];
+    if(strlen(name)+5 < (uint32_t)sizeof(tmp)){
+        strcpy(tmp,"bin/"); append_name(tmp,name,sizeof(tmp));
+        if(fs_is_file(tmp)){ strncpy(out,tmp,outsz-1); out[outsz-1]='\0'; return 0; }
+    }
+    int nd=fs_dir_count("opt");
+    for(int i=0;i<nd;i++){
+        fs_dirent_t d;
+        if(!fs_dir_get("opt",i,&d)||!d.is_dir) continue;
+        if(strlen(d.name)+strlen(name)+10 >= (uint32_t)sizeof(tmp)) continue;
+        strcpy(tmp,"opt/"); append_name(tmp,d.name,sizeof(tmp));
+        append_name(tmp,"/bin/",sizeof(tmp)); append_name(tmp,name,sizeof(tmp));
+        if(fs_is_file(tmp)){ strncpy(out,tmp,outsz-1); out[outsz-1]='\0'; return 0; }
+    }
+    return -1;
+}
+
 static void cmd_exec(char**a,int n){
     if(n<2){vga_print("exec <file>\n");return;}
     const char* path=a[1];
     while(*path=='/')path++;          /* MuFS names have no leading slash */
+    char resolved[128];
     int slot=fs_open(path);
+    if(slot<0 && !has_slash_name(path)){
+        if(find_command(path,resolved,sizeof(resolved))==0){
+            path=resolved;
+            slot=fs_open(path);
+        }
+    }
     if(slot<0){vga_print("Not found\n");return;}
     uint32_t sz=fs_fd_size(slot);
     if(!sz){vga_print("Empty file\n");return;}
-    user_run_image(fs_fd_data(slot), sz, a[1], n>2?a[2]:NULL);
+    /* Pass every token as argv; glibc tools need `-n 1 file` style args. */
+    const char* av[16];
+    int ac=n-1;
+    if(ac>16) ac=16;
+    for(int i=0;i<ac;i++) av[i]=a[i+1];
+    user_run_image_argv(fs_fd_data(slot), sz, ac, av);
     vga_setcolor(vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));
 }
 static void cmd_clear(void){vga_clear();}

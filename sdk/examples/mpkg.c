@@ -12,7 +12,7 @@
 
 #include "muos.h"
 
-#define MPK_HDR 32
+#define MPK_HDR 56
 #define MPK_ENT 64
 #define PATHMAX 160
 
@@ -110,6 +110,14 @@ static int install_pkg(const char* arc, const char* root) {
     unsigned count = le32(h + 8);
     char name[21];
     copy_str(name, (const char*)(h + 12), sizeof(name));
+    char prefix[25];
+    copy_str(prefix, (const char*)(h + 32), sizeof(prefix));
+    if (prefix[0] != '/') {
+        copy_str(prefix, "/opt/", sizeof(prefix));
+        append_str(prefix, name, sizeof(prefix));
+    }
+    unsigned plen = muos_strlen(prefix);
+    while (plen > 1 && prefix[plen - 1] == '/') prefix[--plen] = '\0';
 
     char listpath[PATHMAX];
     char dir[PATHMAX];
@@ -139,9 +147,8 @@ static int install_pkg(const char* arc, const char* root) {
         unsigned type = e[60];
 
         char dest[PATHMAX];
-        root_path(dest, root, "/opt/");
-        append_str(dest, name, PATHMAX);
-        append_str(dest, "/", PATHMAX);
+        root_path(dest, root, prefix);
+        if (plen > 1) append_str(dest, "/", PATHMAX);
         append_str(dest, rel, PATHMAX);
 
         if (type == 1) {

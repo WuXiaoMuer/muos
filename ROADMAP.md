@@ -26,7 +26,8 @@
 ## 后续计划(建议顺序)
 
 - [x] 最小 SDK:`sdk/include/muos.h`(int 0x80 封装)+ `sdk/start.s` + `sdk/linker.ld` + `sdk/examples/hello.c`,`sdk/build.ps1` 用同一 i686-elf 工具链产出 ET_EXEC;`tools/test_sdk.py` 以 `-initrd` 模块运行并校验 `SDK-HELLO-OK`/argv/退出码
-- [x] 包管理器 `mpkg`:宿主 `tools/mkmpk.py` 生成 MPK1 包(包头 + 64 字节条目 + FNV-1a),MuOS 内 `mpkg install/list/info/remove` 安装到 `/opt/<name>/`、清单写 `/pkg/<name>.list`;`tools/test_mpkg.py` 两次启动验证安装、运行、持久化、列表/信息/卸载
+- [x] 包管理器 `mpkg`:宿主 `tools/mkmpk.py` 生成 MPK1 v2 包(包头含安装前缀 + 64 字节条目 + FNV-1a),MuOS 内 `mpkg install/list/info/remove` 默认装到 `/opt/<name>/`、清单写 `/pkg/<name>.list`;`tools/test_mpkg.py` 两次启动验证安装、运行、持久化、列表/信息/卸载
+- [x] 应用集(真实 glibc coreutils):`tools/test_apps.py` 把 `ld-linux.so.2`+`libc.so.6`(前缀 `/`)与 `echo/cat/pwd/uname/head/wc/true/false`(前缀 `/opt/coreutils`)打成 MPK 包装进 MuFS,重启后无 `-initrd` 模块直接运行;`exec` 支持多参数与 `/opt/<pkg>/bin` PATH 查找
 
 ### P1 收尾 ABI 小缺口(低风险,继续按真实二进制驱动)
 - [x] 目录 `rename/renameat`(源为目录时整棵子树改名,拒绝移入自身)

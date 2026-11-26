@@ -1,10 +1,11 @@
-"""mkmpk.py - build a MuOS .mpk package (MPK1 format).
+"""mkmpk.py - build a MuOS .mpk package (MPK1 v2 format).
 
-usage: python tools/mkmpk.py <srcdir> <out.mpk> [package-name]
+usage: python tools/mkmpk.py <srcdir> <out.mpk> [package-name] [install-prefix]
 
-The source tree is packed verbatim: entries are relative paths (e.g.
-bin/hello, share/readme.txt). `mpkg install` places them under
-<root>/usr/, so keep the payload layout in the source tree.
+The source tree is packed verbatim and installed under
+<root><prefix>/<relative-path>. The default prefix is /opt/<name>, so a
+payload of bin/hello ends up at /opt/<name>/bin/hello. Use a prefix of "/"
+for system packages such as the glibc runtime (/lib/...).
 """
 import os
 import struct
@@ -20,12 +21,14 @@ def fnv1a(data):
 
 def main():
     if len(sys.argv) < 3:
-        print("usage: mkmpk.py <srcdir> <out.mpk> [name]")
+        print("usage: mkmpk.py <srcdir> <out.mpk> [name] [prefix]")
         return 2
     src, out = sys.argv[1], sys.argv[2]
     name = sys.argv[3] if len(sys.argv) > 3 else os.path.basename(
         os.path.normpath(src))
+    prefix = sys.argv[4] if len(sys.argv) > 4 else "/opt/" + name
     name_bytes = name.encode()[:19]
+    prefix_bytes = prefix.encode()[:23]
 
     entries = []
     for root, dirs, files in os.walk(src):
@@ -51,8 +54,9 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "wb") as fh:
         fh.write(b"MPK1")
-        fh.write(struct.pack("<II", 1, len(entries)))
+        fh.write(struct.pack("<II", 2, len(entries)))
         fh.write(name_bytes + b"\0" * (20 - len(name_bytes)))
+        fh.write(prefix_bytes + b"\0" * (24 - len(prefix_bytes)))
         for kind, rel, data, mode in entries:
             path = rel.encode()[:47]
             is_dir = 1 if kind == "dir" else 0
