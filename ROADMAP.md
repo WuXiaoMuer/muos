@@ -30,6 +30,7 @@
 - [x] 应用集(真实 glibc coreutils):`tools/test_apps.py` 把 `ld-linux.so.2`+`libc.so.6`(前缀 `/`)与 `echo/cat/pwd/uname/head/wc/true/false`(前缀 `/opt/coreutils`)打成 MPK 包装进 MuFS,重启后无 `-initrd` 模块直接运行;`exec` 支持多参数与 `/opt/<pkg>/bin` PATH 查找
 - [x] WASM MVP:`sdk/examples/wasm.c` 用户态解释器(type/import/function/memory/export/code/data 段,I32 运算/load/store/call/drop/return,64KB 内存,WASI `fd_write`),`tools/mkwasm.py` 生成 130B hello 模块,`tools/test_wasm.py` 校验 `HELLO-WASM`/`WASM-OK`;控制流/浮点/表与 JIT 待做
 - [x] 设备内 tcc(Debian i386 0.9.27):glibc 运行时 + tcc 包(二进制/`libtcc1.a`/头文件)装进 MuFS,`tcc -B/opt/tcc/lib/tcc -nostdlib` 编译 freestanding C,重启后再次编译与运行;`tools/test_tcc.py` 校验 `TCC-ON-DEVICE-OK`
+- [x] 工具链放到外部卷:`mpkg install ... /ext2` 把 tcc 套装到 ext2,内核 `exec` 新增 `fat/`、`ext2/` 分支(4MB 内核暂存 → 同一 ELF 装载路径),`execve(11)` 支持 `VFS_T_EXT`;`tools/test_tcc_ext.py` 从 `/ext2/t/bin/tcc` 直接编译并在 `/ext2/h` 运行,校验 `TCC-ON-DEVICE-OK`
 
 ### P1 收尾 ABI 小缺口(低风险,继续按真实二进制驱动)
 - [x] 目录 `rename/renameat`(源为目录时整棵子树改名,拒绝移入自身)

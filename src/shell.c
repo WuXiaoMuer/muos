@@ -20,6 +20,7 @@
 #include "part.h"
 #include "fat.h"
 #include "ext2.h"
+#include "kheap.h"
 #include "acpi.h"
 #include "swap.h"
 #include "wm.h"
@@ -28,7 +29,7 @@
 #include "usb.h"
 
 /* ── Types ────────────────────────────── */
-#define CMD_MAX   128
+#define CMD_MAX   256
 #define HIST_MAX  16
 #define HIST_LEN  128
 #define MAX_ARGS  16
@@ -596,7 +597,7 @@ static void append_name(char* d,const char* s,int max){
     d[n]='\0';
 }
 static int find_command(const char* name, char* out, int outsz){
-    char tmp[128];
+    char tmp[256];
     if(strlen(name)+5 < (uint32_t)sizeof(tmp)){
         strcpy(tmp,"bin/"); append_name(tmp,name,sizeof(tmp));
         if(fs_is_file(tmp)){ strncpy(out,tmp,outsz-1); out[outsz-1]='\0'; return 0; }
@@ -617,13 +618,31 @@ static void cmd_exec(char**a,int n){
     if(n<2){vga_print("exec <file>\n");return;}
     const char* path=a[1];
     while(*path=='/')path++;          /* MuFS names have no leading slash */
-    char resolved[128];
+    char resolved[256];
     int slot=fs_open(path);
     if(slot<0 && !has_slash_name(path)){
         if(find_command(path,resolved,sizeof(resolved))==0){
             path=resolved;
             slot=fs_open(path);
         }
+    }
+    if(slot<0 && (strncmp(path,"fat/",4)==0 || strncmp(path,"ext2/",5)==0)){
+        int is_fat = path[0]=='f';
+        const char* sub = is_fat ? path+4 : path+5;
+        const uint32_t cap = 4u*1024u*1024u;
+        void* buf = kmalloc(cap);
+        if(!buf){vga_print("No memory\n");return;}
+        int fsz = is_fat ? fat_read_file(sub,buf,cap)
+                         : ext2_read_file(sub,buf,cap);
+        if(fsz<=0){kfree(buf);vga_print("Not found\n");return;}
+        const char* av[16];
+        int ac=n-1;                       /* n is the token count from argv */
+        if(ac>16) ac=16;
+        for(int i=0;i<ac;i++) av[i]=a[i+1];
+        user_run_image_argv((const uint8_t*)buf,(uint32_t)fsz,ac,av);
+        kfree(buf);
+        vga_setcolor(vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));
+        return;
     }
     if(slot<0){vga_print("Not found\n");return;}
     uint32_t sz=fs_fd_size(slot);

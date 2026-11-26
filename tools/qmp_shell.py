@@ -6,7 +6,8 @@ import subprocess
 import time
 
 # QEMU qcode per ASCII character. Chords are used for shifted characters.
-_KEYS = {"\n": ["ret"], " ": ["spc"], "-": ["minus"], "=": ["equal"],
+_KEYS = {"\n": ["ret"], "\b": ["backspace"], " ": ["spc"],
+         "-": ["minus"], "=": ["equal"],
          "[": ["bracketleft"], "]": ["bracketright"], "\\": ["backslash"],
          ";": ["semicolon"], "'": ["apostrophe"], ",": ["comma"],
          ".": ["dot"], "/": ["slash"], "`": ["grave"],
@@ -93,14 +94,14 @@ class Shell:
         except Exception:
             return {}
 
-    def type(self, text):
+    def type(self, text, delay=0.05):
         for ch in text:
             keys = _KEYS.get(ch)
             if keys is None:
                 continue
             self._cmd({"execute": "send-key", "arguments": {
                 "keys": [{"type": "qcode", "data": q} for q in keys]}})
-            time.sleep(0.05)
+            time.sleep(delay)
 
     def run(self, cmd, timeout=None):
         """Type a command and wait for the user exit/fault marker (run/exec)
@@ -108,6 +109,9 @@ class Shell:
         before = self.text().count("[user] exit code=")
         before_fault = self.text().count("[user] fault")
         self.type(cmd + "\n")
+        return self._wait(cmd, timeout, before, before_fault)
+
+    def _wait(self, cmd, timeout, before, before_fault):
         is_run = cmd.split()[0] in ("run", "exec")
         end = time.time() + (timeout or (180 if is_run else 3))
         while time.time() < end:
@@ -120,6 +124,32 @@ class Shell:
                 break
             time.sleep(0.2)
         time.sleep(0.15)
+        return self.text()
+
+    def run_checked(self, cmd, timeout=None, attempts=4):
+        """Type a command and verify the shell logged it verbatim.
+
+        The i8042 occasionally drops a keystroke under QMP send-key, which
+        silently corrupts long command lines (a lost space merges two
+        arguments).  The shell echoes `[cmd] <line>` to the serial log before
+        tokenising, so the typed line can be confirmed; on a mismatch the
+        partial input is cleared with backspaces and retyped slower.
+        """
+        marker = "[cmd] " + cmd + "\n"
+        for i in range(attempts):
+            if i:
+                self.type("\b" * 240, delay=0.004)
+            before = self.text().count("[user] exit code=")
+            before_fault = self.text().count("[user] fault")
+            seen = self.text().count(marker)
+            self.type(cmd + "\n", delay=0.06 if i == 0 else 0.1)
+            end = time.time() + 8
+            while time.time() < end:
+                if self.text().count(marker) > seen:
+                    break
+                time.sleep(0.1)
+            if self.text().count(marker) > seen:
+                return self._wait(cmd, timeout, before, before_fault)
         return self.text()
 
     def wait_count(self, needle, minimum, timeout=120):

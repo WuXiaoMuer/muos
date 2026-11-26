@@ -22,8 +22,8 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **17 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/tcc/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
-| 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + 真实 glibc 应用集 + WASM MVP + **设备内 tcc** | `test_sdk`/`test_mpkg`/`test_apps`/`test_wasm`/`test_tcc` |
+| 自动化测试脚本 | **18 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
+| 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + 真实 glibc 应用集 + WASM MVP + **设备内 tcc**(含 ext2 外部卷执行) | `test_sdk`/`test_mpkg`/`test_apps`/`test_wasm`/`test_tcc`/`test_tcc_ext` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
 > 代码行数不含 `build/` 产物与第三方测试物料(`build/glibc/files/*`、`build/alpine/files/*`)。
@@ -160,6 +160,14 @@ RESULT: PASS
 - 包:`tcc.mpk`(前缀 `/opt/tcc`)+ `glibc-runtime.mpk`(含 `libm/libpthread/libdl`)。
 - 流程:`tcc -B/opt/tcc/lib/tcc -nostdlib -o /tcc-hello /opt/tcc/share/hello.c` → `exec /tcc-hello` 输出 `TCC-ON-DEVICE-OK`;第二次启动无模块,既运行已编出的程序,也重新编译 `/tcc2` 并运行。
 - `tools/test_tcc.py` 7 项检查全 PASS。
+
+### 4E-2. 工具链移到 ext2(外部卷执行)
+
+- 内核 `exec` 新增外部卷分支:`fat/<p>`、`ext2/<p>` 用 4MB `kmalloc` 暂存区整文件读入,再走 `user_run_image_argv`(执行后 `kfree`);`execve(11)` 增加 `VFS_T_EXT` 同样处理。
+- Shell 行编辑缓冲 `CMD_MAX` 由 128 提到 256,长命令行(`tcc -B... -o ...`)不再被截断。
+- `tools/test_tcc_ext.py`:`mpkg install /lib/tcc-short.mpk /ext2` 把 tcc(前缀 `/t`)装到 ext2,`exec /ext2/t/bin/tcc -B/ext2/t/lib/tcc -nostdlib -o /ext2/h /ext2/t/h.c` → `exec /ext2/h` 输出 `TCC-ON-DEVICE-OK`;MuFS 只留 glibc 运行时。
+- `tools/qmp_shell.py` 增加 `run_checked`:回读 Shell 的 `[cmd]` 串口回显校验整行输键,失键时退格清行重打,解决 QMP 长命令偶发丢字符。
+- 回归:test_apps / test_mpkg / test_glibc / test_ata / test_fs_read / test_tcc 全部 PASS。
 
 ---
 

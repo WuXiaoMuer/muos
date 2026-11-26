@@ -3742,6 +3742,7 @@ static uint32_t do_execve(registers_t* regs, uint32_t path_ptr, uint32_t argv_pt
 
     const char* img = NULL;
     uint32_t img_size = 0;
+    void* extbuf = NULL;
     if (e.type == VFS_T_FILE) {
         img = fs_fd_data(e.slot);
         img_size = fs_fd_size(e.slot);
@@ -3751,10 +3752,24 @@ static uint32_t do_execve(registers_t* regs, uint32_t path_ptr, uint32_t argv_pt
             img = (const char*)start;
             img_size = end - start;
         }
+    } else if (e.type == VFS_T_EXT) {
+        /* Executable on a mounted FAT32/ext2 volume: stage it in kernel
+         * memory (the user image is copied out before this returns). */
+        const uint32_t cap = 4u * 1024u * 1024u;
+        extbuf = kmalloc(cap);
+        if (!extbuf) return err(ERR_ENOEXEC);
+        const char* sub = e.path;
+        if (strncmp(sub, "/ext2/", 6) == 0) sub += 6;
+        else if (strncmp(sub, "/fat/", 5) == 0) sub += 5;
+        int n = (e.id == 1) ? fat_read_file(sub, extbuf, cap)
+                            : ext2_read_file(sub, extbuf, cap);
+        if (n <= 0) { kfree(extbuf); return err(ERR_ENOEXEC); }
+        img = (const char*)extbuf;
+        img_size = (uint32_t)n;
     } else {
         return err(ERR_ENOEXEC);
     }
-    if (!img || img_size == 0) return err(ERR_ENOEXEC);
+    if (!img || img_size == 0) { if (extbuf) kfree(extbuf); return err(ERR_ENOEXEC); }
 
     char args[16][64];
     int argc = 0;
@@ -3779,13 +3794,17 @@ static uint32_t do_execve(registers_t* regs, uint32_t path_ptr, uint32_t argv_pt
 
     uint32_t entry = 0, end = 0;
     if (elf32_validate(img, img_size, USER_BASE, USER_END - USER_STACK_RESERVE,
-                       &entry, &end) != 0) return err(ERR_ENOEXEC);
+                       &entry, &end) != 0) {
+        if (extbuf) kfree(extbuf);
+        return err(ERR_ENOEXEC);
+    }
 
     const char* cargv[16];
     for (int i = 0; i < argc && i < 16; i++) cargv[i] = args[i];
 
     uint32_t sp = 0;
     rc = (uint32_t)user_exec_image(img, img_size, argc, cargv, &entry, &sp);
+    if (extbuf) kfree(extbuf);
     if ((int32_t)rc < 0) return err(ERR_ENOEXEC);
 
     proc_t* p = proc_current();

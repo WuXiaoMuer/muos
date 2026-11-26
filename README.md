@@ -64,7 +64,7 @@ muos/
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
-│                    test_apps.py、test_wasm.py、test_tcc.py、
+│                    test_apps.py、test_wasm.py、test_tcc.py、test_tcc_ext.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -170,6 +170,8 @@ python tools\test_apps.py
 python tools\test_wasm.py
 # P5 设备内 tcc:在 MuOS 里编译并运行 C 程序,重启后复现
 python tools\test_tcc.py
+# 工具链装在 ext2 卷:从 /ext2 运行 tcc,产物也在 ext2 上执行
+python tools\test_tcc_ext.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -267,6 +269,15 @@ exec /tcc-hello          → TCC-ON-DEVICE-OK
 - 第二次启动无任何 `-initrd` 模块:既运行上次编出的 `/tcc-hello`,也重新编译 `/tcc2` 并运行。
 - 物料获取(需联网):`tcc_0.9.27+git20200814.62c30a4a-1_i386.deb`(deb.debian.org `pool/main/t/tcc/`),解出 `usr/bin/tcc`、`usr/lib/i386-linux-gnu/tcc/{libtcc1.a,include/*}` 到 `build/tcc/root`;`tools/test_tcc.py` 会自动组包。
 - 选包注意:Debian 13 的 tcc 依赖 `GLIBC_2.38`,必须用 bookworm 版本(`0.9.27+git20200814...-1`),运行时还需 `/lib` 下 `libm.so.6`、`libpthread.so.0`、`libdl.so.2`。
+
+**工具链放到 ext2**:`tools/test_tcc_ext.py` 用 `mpkg install ... /ext2` 把同一个 tcc 包(前缀 `/t`)装到挂载的 ext2 卷,再直接从外部卷执行:
+
+```text
+exec /ext2/t/bin/tcc -B/ext2/t/lib/tcc -nostdlib -o /ext2/h /ext2/t/h.c
+exec /ext2/h             → TCC-ON-DEVICE-OK
+```
+
+内核 `exec` 遇到 `fat/...`、`ext2/...` 时用 4MB 内核暂存区读入整文件后按同一 ELF 装载路径运行(`kfree` 归还),因此 MuFS 只保留 glibc 运行时,编译器和头文件都可以放在大容量的外部卷上。`tools/qmp_shell.py` 的 `run_checked` 会回读 Shell 的 `[cmd]` 串口回显,校验整行键入手无误(丢失按键时用退格清行重打),这是长命令能在 QEMU 里稳定测试的前提。
 
 ## 两条启动路径
 
