@@ -354,6 +354,7 @@ USER_SIGTRAMP = 0x08847000
 - **独立 SDK(`sdk\`)**:`sdk/include/muos.h` 提供 `int 0x80` 的 write/read/open/close/lseek/mkdir/unlink/getdents64/exit 内联封装,`sdk/start.s`(NASM)从初始栈取 argc/argv 并把 ESP 按 SysV i386 对齐到 16 字节后调 `main`(未对齐会让 GCC 的 `-O2` 展开循环越界,曾导致 putdec 无限输出 0),`sdk/linker.ld` 产出 0x08048000 的 ET_EXEC;`sdk/build.ps1` 复用同一 `i686-elf-gcc`/`nasm`,输出 `build/sdk/<example>.elf`。示例除 `hello.c` 外还有 `mpkg.c`。
 - **包管理**:宿主 `tools/mkmpk.py` 把目录打成 MPK1 v2 (56B 包头含包名与安装前缀 + 每项 64B:48B 路径/大小/权限/FNV-1a + 数据);`sdk/examples/mpkg.c` 按条目顺序读包,建目录、写文件并累加 FNV 校验,目标路径 `<root><prefix>/<path>`(默认前缀 `/opt/<name>`,系统包可用 `/`),清单写 `/pkg/<name>.list`;`list` 用 `getdents64` 枚举并去掉 `.list` 后缀,`remove` 逐行 unlink 清单路径,`info` 回显清单。`tools/test_mpkg.py` 与 `tools/test_apps.py`(真实 glibc coreutils)用两次启动验证持久化。
 - **WASM MVP**:`sdk/examples/wasm.c` 在用户态解析 MVP 段(type/import/function/memory/export/code/data)并解释 I32 指令子集,64KB 线性内存;`wasi_snapshot_preview1.fd_write` 直接读线性内存里的 iovec 调 `write(2)`;`tools/mkwasm.py` 生成 hello 模块,`tools/test_wasm.py` 以 `-initrd` 运行。控制流、浮点、表/间接调用与 JIT 尚未实现。
+- **设备内 tcc**:`tools/test_tcc.py` 把 Debian i386 tcc 0.9.27(bookworm 包,依赖 ≤GLIBC_2.7)与 `libtcc1.a`、自带头文件装进 `/opt/tcc`,`tcc -B/opt/tcc/lib/tcc -nostdlib` 在 MuOS 内编译 freestanding C;运行时还需 `/lib` 的 `libm.so.6`、`libpthread.so.0`、`libdl.so.2`。
 - **tools/make_iso.py**:PROJECT 取脚本所在目录;objcopy 出 flat kernel.bin,bootloader 在偏移 4092 补丁内核大小;pycdlib 打 El Torito ISO。测试驱动统一在 `tools/qmp_shell.py`(QMP 按键映射 + 等待 shell/exit/fault 标记)。
 - ISO 路径实测:`-cdrom` 启动 → 自检全 PASS(修复前该路径直接把魔数当指令执行)。
 

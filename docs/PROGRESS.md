@@ -22,8 +22,8 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **16 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
-| 工具链/包管理 | `sdk/`(SDK)+ `mkmpk.py`(MPK1 v2)+ MuOS 内 `mpkg`;真实 glibc coreutils 应用集;**WASM MVP 解释器** | `test_sdk.py`、`test_mpkg.py`、`test_apps.py`、`test_wasm.py` |
+| 自动化测试脚本 | **17 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/sdk/smp/tcc/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
+| 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + 真实 glibc 应用集 + WASM MVP + **设备内 tcc** | `test_sdk`/`test_mpkg`/`test_apps`/`test_wasm`/`test_tcc` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
 > 代码行数不含 `build/` 产物与第三方测试物料(`build/glibc/files/*`、`build/alpine/files/*`)。
@@ -154,13 +154,22 @@ RESULT: PASS
 
 ---
 
+## 4E. P5 设备内 tcc(同日)
+
+- 物料:Debian bookworm i386 `tcc 0.9.27+git20200814`(312KB,依赖 ≤GLIBC_2.7)、`libtcc1.a`(6.5KB)、自带 `include/`(10 个小头文件)。
+- 包:`tcc.mpk`(前缀 `/opt/tcc`)+ `glibc-runtime.mpk`(含 `libm/libpthread/libdl`)。
+- 流程:`tcc -B/opt/tcc/lib/tcc -nostdlib -o /tcc-hello /opt/tcc/share/hello.c` → `exec /tcc-hello` 输出 `TCC-ON-DEVICE-OK`;第二次启动无模块,既运行已编出的程序,也重新编译 `/tcc2` 并运行。
+- `tools/test_tcc.py` 7 项检查全 PASS。
+
+---
+
 ## 5. 与「Linux 级别」的距离(估算,按三层)
 
 | 层次 | 完成度(估计) | 说明 |
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
 | **内核功能对齐** | ~25% | 有抢占调度、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、XMM 上下文切换、权限/能力模型 |
-| **生态对齐** | ~12% | 有 SDK、MPK1 v2 包格式、`mpkg` 安装/卸载、真实 glibc 运行时/coreutils 应用集与 **WASM MVP 解释器**;缺:依赖解析与仓库索引、签名、WASM 控制流/浮点/表与 JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
+| **生态对齐** | ~15% | 有 SDK、MPK1 v2 包格式、`mpkg`、真实 glibc 运行时/coreutils、WASM MVP 与**设备内 tcc**;缺:依赖解析与仓库索引、签名、WASM 控制流/浮点/表与 JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
 

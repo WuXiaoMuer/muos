@@ -64,7 +64,7 @@ muos/
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
-│                    test_apps.py、test_wasm.py、
+│                    test_apps.py、test_wasm.py、test_tcc.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -168,6 +168,8 @@ python tools\test_mpkg.py
 python tools\test_apps.py
 # WASM MVP:手写 hello.wasm 经内置解释器执行(WASI fd_write)
 python tools\test_wasm.py
+# P5 设备内 tcc:在 MuOS 里编译并运行 C 程序,重启后复现
+python tools\test_tcc.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -250,6 +252,21 @@ python tools\test_wasm.py     # 输出 HELLO-WASM / WASM-OK
 - 支持 MVP 子集:type/import/function/memory/export/code/data 段,I32 const/local/load/store/add/sub/mul/and/or/xor、call、drop、return、end;单页 64KB 线性内存。
 - 唯一导入 `wasi_snapshot_preview1.fd_write`,直接映射到 MuOS 的 `write`。
 - 尚未支持:浮点、控制流(block/loop/br/if)、表与间接调用、WASI 文件预打开、JIT。
+
+## P5:设备内 tcc(在 MuOS 上编译 C)
+
+`tools/test_tcc.py` 把 Debian i386 的 **tcc 0.9.27**(二进制 + `libtcc1.a` + 自带头文件)与 glibc 运行时打成包,装进 MuFS,然后在 MuOS 里编译并运行程序:
+
+```text
+exec /opt/tcc/bin/tcc -B/opt/tcc/lib/tcc -nostdlib -o /tcc-hello /opt/tcc/share/hello.c
+exec /tcc-hello          → TCC-ON-DEVICE-OK
+```
+
+- `-B` 指向包内库目录(含 `libtcc1.a` 与 `include/`),`-nostdlib` 编译无 libc 的 freestanding 程序。
+- 示例源码用内联 `int $0x80` 直接 `write`/`exit`,入口 `_start`。
+- 第二次启动无任何 `-initrd` 模块:既运行上次编出的 `/tcc-hello`,也重新编译 `/tcc2` 并运行。
+- 物料获取(需联网):`tcc_0.9.27+git20200814.62c30a4a-1_i386.deb`(deb.debian.org `pool/main/t/tcc/`),解出 `usr/bin/tcc`、`usr/lib/i386-linux-gnu/tcc/{libtcc1.a,include/*}` 到 `build/tcc/root`;`tools/test_tcc.py` 会自动组包。
+- 选包注意:Debian 13 的 tcc 依赖 `GLIBC_2.38`,必须用 bookworm 版本(`0.9.27+git20200814...-1`),运行时还需 `/lib` 下 `libm.so.6`、`libpthread.so.0`、`libdl.so.2`。
 
 ## 两条启动路径
 
