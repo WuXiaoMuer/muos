@@ -29,16 +29,19 @@ void pci_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off,
 
 bool_t pci_find(uint16_t vendor, uint16_t device,
                 uint8_t* bus, uint8_t* slot, uint8_t* func) {
-    /* QEMU puts PCI devices on bus 0; scan a few buses anyway. */
+    /* QEMU puts PCI devices on bus 0; scan a few buses and all functions
+     * (the PIIX3 UHCI controller is function 2 of the ISA bridge slot). */
     for (uint8_t b = 0; b < 8; b++) {
         for (uint8_t s = 0; s < 32; s++) {
-            uint32_t id = pci_read32(b, s, 0, 0x00);
-            if ((id & 0xFFFF) == 0xFFFF) continue;   /* no device */
-            if ((id & 0xFFFF) == vendor && (id >> 16) == device) {
-                if (bus)  *bus  = b;
-                if (slot) *slot = s;
-                if (func) *func = 0;
-                return true;
+            for (uint8_t f = 0; f < 8; f++) {
+                uint32_t id = pci_read32(b, s, f, 0x00);
+                if ((id & 0xFFFF) == 0xFFFF) continue;   /* no device */
+                if ((id & 0xFFFF) == vendor && (id >> 16) == device) {
+                    if (bus)  *bus  = b;
+                    if (slot) *slot = s;
+                    if (func) *func = f;
+                    return true;
+                }
             }
         }
     }
