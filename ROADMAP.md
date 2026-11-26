@@ -169,7 +169,7 @@
 - [x] fs 截断告警:`fs_write_at` 按 `FS_MAX_SIZE`(64KB)截断并返回实际写入量,`write(2)` 原样返回该短计数(不谎报全量成功);`run append` 用 70KB 写入验证返回 65536 且 `stat` 大小同步为 65536
 - [x] 内核堆 Grow:1MB 起步,耗尽时按 256KB 追加映射新页(独立虚拟窗口,跳过 RAM 别名/MMIO),16MB 上限;大块分配自检通过
 - [x] higher-half 内核(0xC0000000),用户窗口 PDE 私有、其余 PDE 共享内核 identity + high 映射
-- [x] 网卡(RTL8139 + Intel E1000 + virtio-net)+ IPv4 socket ABI(ARP/ICMP/UDP)+ DHCP + 最小 TCP(SOCK_STREAM);[x] VBE 线性帧缓冲(ISO 路径);[ ] IRQ 驱动方式;MuFS 仍是整槽布局,无块分配位图/碎片整理
+- [x] 网卡(RTL8139 + Intel E1000 + virtio-net)+ IPv4 socket ABI(ARP/ICMP/UDP)+ DHCP + 最小 TCP(SOCK_STREAM);[x] VBE 线性帧缓冲(ISO 路径);[x] IRQ 驱动方式(PCI interrupt line → PIC,handler 只置位+屏蔽,下一 tick 收包后解屏蔽;无中断线时回退轮询);MuFS 仍是整槽布局,无块分配位图/碎片整理
 - [x] 符号版本化:解析 `DT_VERSYM/DT_VERDEF/DT_VERNEED`,按版本名筛选提供者并处理隐藏版本位;未版本化 `.so` 仍兼容
 - [ ] 动态链接器兼容真实 libc 产物(仍未用真实 glibc/musl `.so` 端到端验证;`.gnu.hash`/TLS/`R_386_COPY`/`IRELATIVE` 已支持)
 - [x] `MAP_SHARED` 写回文件;`munmap` 释放页帧/交换槽;`mprotect` 支持只读(PTE bit9)与 `PROT_NONE`(PTE bit10,读写均按违规故障),未映射页先缺页建立零页再施加保护(`run mmapfile` 的 `mprotect-remap-ok`)

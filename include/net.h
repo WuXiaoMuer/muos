@@ -34,6 +34,10 @@ const char* net_driver_name(void);
 void     net_get_mac(uint8_t out[6]);
 uint32_t net_get_ip(void);
 uint32_t net_get_gateway(void);
+/* Interrupt mode introspection: number of device IRQs seen and the routed
+ * PCI line (-1 when the driver falls back to per-tick polling). */
+uint32_t net_irq_events(void);
+int      net_irq_number(void);
 
 /* Socket operations. Socket ids are 0..NET_FD_MAX-NET_FD_BASE-1; the
  * syscall layer adds NET_FD_BASE. Return >=0 on success, negative error. */

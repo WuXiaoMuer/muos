@@ -1,9 +1,10 @@
 /* net.c - RTL8139 / Intel E1000 drivers + minimal IPv4 stack and socket ABI.
  *
- * Deliberately polling based (no IRQ handler): the receive status is checked
- * on every syscall that needs the network. That keeps the driver usable
- * from the kernel shell and from user syscalls without touching IRQ
- * routing, and QEMU's user-mode network responds within a few milliseconds.
+ * The data path is driver-agnostic: a device IRQ (when a usable PCI
+ * interrupt line is routed through the PIC) only raises a flag and masks the
+ * line; the actual ring drain happens on the next PIT tick, so the polling
+ * and interrupt-driven modes share one receive path and one locking story.
+ * Devices without a usable IRQ line simply keep the per-tick poll.
  */
 #include "net.h"
 #include "pci.h"
@@ -14,6 +15,8 @@
 #include "vga.h"
 #include "serial.h"
 #include "proc.h"
+#include "irq.h"
+#include "pic.h"
 
 #define RX_SIZE 32768u
 #define TX_MAX  1792u
@@ -40,8 +43,10 @@
 #define E_REG_STATUS  0x0008
 #define E_REG_EERD    0x0014
 #define E_REG_ICR     0x00C0
+#define E_REG_IMS     0x00D0
 #define E_REG_ITR     0x00C4
 #define E_REG_IMC     0x00D8
+#define E_REG_RIT     0x02820
 #define E_REG_RCTL    0x0100
 #define E_REG_TCTL    0x0400
 #define E_REG_MTA     0x5200
@@ -225,6 +230,16 @@ static uint8_t  mac_addr[6];
 static uint32_t my_ip, my_mask, gateway;
 static uint32_t rx_capr;
 static int      tx_next;
+
+/* IRQ mode: PCI interrupt line routed through the PIC. The handler acks the
+ * device and masks the (level-triggered) line; net_tick() drains the ring and
+ * unmasks it again. */
+static uint8_t           net_irq_line = 0xFF;
+static bool_t            net_irq_mode;
+static volatile uint32_t net_irq_count;
+static volatile bool_t   net_irq_pending;
+static bool_t            net_irq_reported;
+static uint8_t           net_bus, net_slot, net_func;
 
 static volatile uint32_t* e_mmio;
 static e1000_rx_desc_t e_rx_ring[E_RX_DESC] __attribute__((aligned(16)));
@@ -758,6 +773,7 @@ static bool_t virtio_init(void) {
     /* Legacy virtio: subsystem device id 1 identifies the network device. */
     uint32_t subsys = pci_read32(bus, slot, func, 0x2C);
     if (((subsys >> 16) & 0xFFFF) != 1) return false;
+    net_bus = bus; net_slot = slot; net_func = func;
 
     /* Prefer the modern (virtio 1.0) interface; fall back to legacy I/O. */
     v_modern = false;
@@ -824,6 +840,7 @@ static bool_t virtio_init(void) {
 #define VM_CAP_VENDOR      0x09
 #define VM_CFG_COMMON      1
 #define VM_CFG_NOTIFY      2
+#define VM_CFG_ISR         3
 #define VM_CFG_DEVICE      4
 
 /* common configuration offsets (virtio 1.0, struct virtio_pci_common_cfg) */
@@ -851,6 +868,7 @@ static bool_t virtio_init(void) {
 
 static volatile uint8_t* v_common;
 static volatile uint8_t* v_devcfg;
+static volatile uint8_t* v_isr;      /* ISR status byte (interrupt acknowledge) */
 
 static uint32_t vm_rd32(uint32_t off) {
     return *(volatile uint32_t*)(v_common + off);
@@ -893,7 +911,8 @@ static bool_t virtio_modern_init(uint8_t bus, uint8_t slot, uint8_t func) {
     uint8_t cap = (uint8_t)(pci_read16(bus, slot, func, 0x34) & 0xFF);
 
     uint8_t common_bar = 0xFF, notify_bar = 0xFF, dev_bar = 0xFF;
-    uint32_t common_off = 0, notify_off = 0, dev_off = 0;
+    uint8_t isr_bar = 0xFF;
+    uint32_t common_off = 0, notify_off = 0, dev_off = 0, isr_off = 0;
     for (int guard = 0; cap && guard < 32; guard++) {
         uint32_t h0 = pci_read32(bus, slot, func, cap);
         uint8_t id = (uint8_t)(h0 & 0xFF);
@@ -910,7 +929,8 @@ static bool_t virtio_modern_init(uint8_t bus, uint8_t slot, uint8_t func) {
                 notify_bar = bar; notify_off = off;
                 v_notify_mul = pci_read32(bus, slot, func,
                                           (uint8_t)(cap + 16));
-            } else if (type == VM_CFG_DEVICE) { dev_bar = bar; dev_off = off; }
+            } else if (type == VM_CFG_ISR) { isr_bar = bar; isr_off = off; }
+            else if (type == VM_CFG_DEVICE) { dev_bar = bar; dev_off = off; }
         }
         cap = next;
     }
@@ -929,6 +949,12 @@ static bool_t virtio_modern_init(uint8_t bus, uint8_t slot, uint8_t func) {
                               : (dev_bar == notify_bar) ? nb
                               : vm_map_bar(bus, slot, func, dev_bar);
         if (db) v_devcfg = db + dev_off;
+    }
+    if (isr_bar != 0xFF) {
+        volatile uint8_t* ib = (isr_bar == common_bar) ? cb
+                              : (isr_bar == notify_bar) ? nb
+                              : vm_map_bar(bus, slot, func, isr_bar);
+        if (ib) v_isr = ib + isr_off;
     }
     v_common = cb + common_off;
     v_notify = nb + notify_off;
@@ -1013,6 +1039,33 @@ static void net_send_frame(const uint8_t* frame, uint32_t len) {
     if (driver == NET_DRV_E1000) e1000_send(frame, len);
     else if (driver == NET_DRV_VIRTIO) virtio_send(frame, len);
     else rtl_send_frame(frame, len);
+}
+
+/* ---------------- interrupt plumbing ---------------- */
+
+/* Clear the device's interrupt status so the level-triggered PCI line drops. */
+static void net_ack_irq(void) {
+    if (driver == NET_DRV_E1000) {
+        e_wr(E_REG_ICR, 0xFFFFFFFFu);
+    } else if (driver == NET_DRV_VIRTIO) {
+        if (v_modern) {
+            if (v_isr) (void)*v_isr;
+        } else {
+            (void)inb(v_io + VQ_ISR);       /* read to clear */
+        }
+    } else {
+        outw(io_base + R_ISR, 0xFFFF);
+    }
+}
+
+/* Runs with interrupts disabled: never touch the rings here. Just remember
+ * that the device needs service and mask the line until net_tick() drains. */
+static void net_irq_handler(registers_t* regs) {
+    (void)regs;
+    net_irq_count++;
+    net_irq_pending = true;
+    pic_mask(net_irq_line);
+    net_ack_irq();
 }
 
 static bool_t arp_resolve(uint32_t ip, uint8_t* out) {
@@ -2506,8 +2559,28 @@ int net_accept(int id) {
 }
 
 void net_tick(void) {
-    if (present) net_poll();
+    if (!present) return;
+    if (net_irq_mode) {
+        if (!net_irq_pending) {
+            /* No device interrupt this tick: still age TCP retransmit and
+             * persist timers, which the poll path normally drives. */
+            tcp_timers();
+            return;
+        }
+        net_irq_pending = false;
+        net_poll();                       /* drain rings (also runs timers) */
+        if (!net_irq_reported) {
+            net_irq_reported = true;
+            serial_write("[net] IRQ delivery confirmed\n");
+        }
+        pic_unmask(net_irq_line);
+        return;
+    }
+    net_poll();
 }
+
+uint32_t net_irq_events(void) { return net_irq_count; }
+int      net_irq_number(void) { return net_irq_mode ? (int)net_irq_line : -1; }
 
 /* ---------------- init ---------------- */
 
@@ -2515,6 +2588,7 @@ static bool_t rtl_init(void) {
     uint8_t bus = 0, slot = 0, func = 0;
     if (!pci_find(PCI_VENDOR_REALTEK, PCI_DEVICE_RTL8139,
                   &bus, &slot, &func)) return false;
+    net_bus = bus; net_slot = slot; net_func = func;
 
     uint32_t bar = pci_read32(bus, slot, func, 0x10);
     if (!(bar & 1)) return false;              /* need an I/O base */
@@ -2547,6 +2621,7 @@ static bool_t e1000_init(void) {
     uint8_t bus = 0, slot = 0, func = 0;
     if (!pci_find(PCI_VENDOR_INTEL, PCI_DEVICE_E1000,
                   &bus, &slot, &func)) return false;
+    net_bus = bus; net_slot = slot; net_func = func;
 
     uint32_t bar = pci_read32(bus, slot, func, 0x10);
     if (bar & 1) return false;                 /* need a memory BAR */
@@ -2638,6 +2713,32 @@ bool_t net_init(void) {
     gateway = NET_DEFAULT_GW;
     memset(arp_cache, 0, sizeof(arp_cache));
     memset(socks, 0, sizeof(socks));
+
+    /* Optional IRQ mode. The BIOS/QEMU must route the PCI interrupt pin to a
+     * PIC line (config space 0x3C); when it does, the device raises an IRQ
+     * and the drain moves to the next tick instead of relying on blind
+     * polling. Without a line the per-tick poll below stays in charge. */
+    uint8_t iline = (uint8_t)(pci_read32(net_bus, net_slot, net_func, 0x3C)
+                              & 0xFF);
+    if (iline > 0 && iline < 16) {
+        if (driver == NET_DRV_RTL8139) {
+            outw(io_base + R_IMR, 0x0005);            /* ROK | TOK */
+        } else if (driver == NET_DRV_E1000) {
+            e_wr(E_REG_IMC, 0xFFFFFF7Eu);             /* unmask RXT0/TXDW */
+            e_wr(E_REG_RIT, 500);                     /* RX timer, 10us units */
+            e_wr(E_REG_IMS, 0x00000085u);             /* RXT0|TXDW|RXO */
+        }
+        net_irq_line = iline;
+        net_irq_mode = true;
+        irq_register_handler(iline, net_irq_handler);
+        char num[12];
+        u32_to_dec(num, iline);
+        serial_write("[net] IRQ line ");
+        serial_write(num);
+        serial_write(" enabled\n");
+    } else {
+        serial_write("[net] no PCI IRQ line, polling mode\n");
+    }
 
     if (tcp_reorder_selftest())
         serial_write("[net] TCP-REORDER-OK\n");

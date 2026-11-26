@@ -12,7 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 LOG = os.path.join(BUILD, "e1000_test.log")
 
-MARKS = ("E1000 initialized", "NET-OK", "TCP-OK", "BACC-OK")
+MARKS = ("E1000 initialized", "IRQ line", "IRQ delivery confirmed",
+         "NET-OK", "TCP-OK", "BACC-OK")
 
 
 def main():
