@@ -1,0 +1,128 @@
+# MuOS 进度汇报
+
+- 版本:v1.3(本地 tag)
+- 日期:2026-11-26
+- 代码库:`e:\github\muos`
+- 本轮主题:**真实 glibc 2.36 端到端跑通** + 全量回归 + 文档收口
+
+---
+
+## 1. 一句话结论
+
+MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在自己的 Ring3 沙箱里完成自重定位、解析 `DT_NEEDED`、映射并链接 libc,运行 coreutils 的 `true`(退出码 0)与 `echo GLIBC-OK`;`tools/test_glibc.py` 全项 PASS,`verify_release.py`、`test_realso.py`、`test_usb.py` 回归 PASS。
+
+---
+
+## 2. 规模指标(可复核)
+
+| 指标 | 当前值 | 统计口径 |
+|---|---|---|
+| 源码行数 | **28,407 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
+| 内核 C 源 | **43 个 `.c`** | `src/*.c` |
+| 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
+| Shell 命令 | **41 条** | `src/shell.c` 命令表 |
+| 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
+| 自动化测试脚本 | **12 套** | `tools/test_*.py`(ata/audio/busybox/e1000/fs\_read/glibc/realso/smp/uefi/usb/virtio/wm),另加 `verify_release.py` |
+| 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
+
+> 代码行数不含 `build/` 产物与第三方测试物料(`build/glibc/files/*`、`build/alpine/files/*`)。
+
+---
+
+## 3. 已完成能力(按子系统)
+
+| 子系统 | 现状 | 验证方式 |
+|---|---|---|
+| 引导 | Multiboot1、El Torito + VBE 线性帧缓冲、**UEFI IA32**(GOP/RSDP/内存图 → Multiboot info → 跳 0x100000) | `verify_release.py`、`test_uefi.py` |
+| 内存 | higher-half 内核、全 RAM 恒等映射、物理位图分配器、内核堆(1MB→16MB)、每进程页目录、按需缺页、页级 COW、交换区 | 90 项自检含 >4MB 帧、堆、交换压力 |
+| 进程/调度 | 8 槽进程/线程、100Hz PIC 抢占、fork/vfork/clone(含 CLONE_VM/FILES/SIGHAND/THREAD/SETTLS)、阻塞 poll/read/accept/wait、信号投递与 sigreturn trampoline | 内嵌测试 + busybox 管道/shell |
+| ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、168 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
+| ELF/动态链接 | ET_EXEC/ET_DYN(PIE)、PT\_INTERP、SysV + GNU hash、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`、静态 TLS 变体 II、`.gnu.version` | `run pie/dyn/tls`、`test_realso.py`、**`test_glibc.py`** |
+| 文件系统 | MuFS(RAM + 写盘 + 写前日志 + 交换区)、FAT32 读写(8.3/VFAT/双 FAT 写穿)、ext2 读写(位图/间接块/目录项)、`/dev` `/proc` `/etc` `/bin` 虚拟层 | `test_ata.py`、`test_fs_read.py` |
+| 网络 | RTL8139 / E1000 / virtio-net 三驱动 + IRQ 模式、ARP/IPv4/ICMP/UDP/DHCP、TCP(SACK/TS/WS/快速重传/CUBIC/persist)、socket ABI、AF\_UNIX socketpair | `test_e1000.py`、`test_virtio.py`、`run net/tcp` |
+| 音频 | AC'97 48kHz、32 描述符环、tick 检测 DCH 重挂 | `test_audio.py` |
+| SMP | ACPI MADT/RSDT/XSDT、LAPIC/IOAPIC、INIT-SIPI-SIPI 起 AP、心跳 | `test_smp.py`(`-smp 2`) |
+| USB | UHCI + HID boot 键盘(控制传输 + interrupt-IN + 报告解析) | `test_usb.py` |
+| 图形 | VBE 帧缓冲 + 8×8 字模文本网格 + 3x 字号、像素窗口管理器(合成器/窗口/滚动条/列表/菜单/输入框) | `screendump.py`、`test_wm.py` |
+| 安全 | SMEP(可用时)、弱 ASLR、`PROT_NONE` 真实不可访问页、文件 owner/mode 检查 | 90 项自检 + `run perm` |
+
+---
+
+## 4. 本轮成果(glibc 端到端)
+
+### 4.1 物料(真实 Debian 12 i386)
+
+| 文件 | 大小 | 来源 |
+|---|---|---|
+| `ld-linux.so.2` | 212,472 B | `libc6_2.36-9+deb12u14_i386.deb` |
+| `libc.so.6` | 2,225,200 B | 同上 |
+| `true` | 34,664 B | `coreutils_9.1-1_i386.deb` |
+| `echo` | 38,760 B | 同上 |
+
+四个文件以 Multiboot module(`-initrd`)传给内核,内核把模块基名映射成 `/lib/<name>`,供 `PT_INTERP` 与 glibc 的 `openat` 使用。
+
+### 4.2 验证结果
+
+```
+kernel self-tests: True
+three modules: True
+glibc loader entry: True   ([mods] count=4, entry=0x08…, size=212472)
+true exits cleanly: True   ([user] exit code=0)
+echo ran (argv/stdout): True  (GLIBC-OK)
+no fault: True
+RESULT: PASS
+```
+
+回归:`test_realso.py` PASS(musl 未受影响)、`test_usb.py` PASS、`verify_release.py` PASS(kernel 与 ISO 两条路径自检 90/0)。
+
+### 4.3 为跑通 glibc 修的四个内核问题
+
+1. **解释器自重定位冲突**:glibc `ld.so` 自带 `R_386_TLS_DTPMOD32` 等 TLS 自重定位,内核重定位器不支持 → 新增 `elf32_map_only()`,解释器只映射段,重定位交给 glibc。
+2. **匿名 mmap 覆盖解释器**:堆 bump 区从主程序末尾起算,`mmap2` 一次把 0x0804E000–0x08276000 清零,正好盖住 `0x08200000` 的解释器 → 改为从 `max(主程序, 解释器) image_end` 起算。
+3. **模块 fd 不能 mmap**:`ld.so` 用 `mmap2(fd=3)` 映射 libc,而 fd 是 `USER_FD_MODULE` → `do_mmap` 增加模块分支(直接按模块物理地址拷贝)。
+4. **SSE 未启用**:glibc `memchr` 使用 `movd/pxor`,触发 #UD → 清 `CR0.EM/TS`、置 `CR0.MP`、开 `CR4.OSFXSR|OSXMMEXCPT`(BSP 与 AP 同时生效)。
+
+---
+
+## 5. 与「Linux 级别」的距离(估算,按三层)
+
+| 层次 | 完成度(估计) | 说明 |
+|---|---|---|
+| **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
+| **内核功能对齐** | ~25% | 有抢占调度、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、XMM 上下文切换、权限/能力模型 |
+| **生态对齐** | ~5% | 可跑 coreutils 的两个最小编程;缺:动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、包管理、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
+
+**结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
+
+---
+
+## 6. 已知缺口与风险(真实清单)
+
+1. **XMM 未做上下文保存**:启用 SSE 后,若多个用户进程并发使用 SSE 寄存器,抢占切换可能破坏浮点/SIMD 状态(单进程顺序场景不受影响)。
+2. glibc 路径覆盖范围有限:只验证 `true`/`echo` 这类单线程 coreutils;多线程 glibc、`dlopen`、IFUNC 用户库未验证。
+3. `statx/stat64` 的结构字段按核心字段填充,时间精度、`st_blocks` 等仍是最小实现。
+4. 用户窗口固定基址 + 弱 ASLR;无 guard page、无 KASLR。
+5. SMP 只到「启动 AP + 心跳」:AP 不参与调度,外设仍在 PIC;BSP 单核 100Hz 轮转。
+6. MuFS 仍是 16×64KB 整槽布局,无块分配位图;ext2 写路径为直接块 + 单/双级间接。
+7. USB 只做了 UHCI + HID boot 键盘;无 USB 存储/热插拔。
+8. 无页缓存,文件读写走「整文件回写」路径,大文件与大并发 IO 性能有限。
+
+---
+
+## 7. 下一阶段里程碑(建议顺序)
+
+1. **XMM/FXSAVE 上下文 + 每进程浮点态**(补齐 SSE 启用的正确性缺口)。
+2. **页缓存 + 统一块层**,把 FAT32/ext2/MuFS 读路径改为按块缓存;ext2 三级间接写。
+3. **SMP 调度**:AP 本地 APIC 定时器 + 就绪队列锁 + 把网卡/键盘重定向到 IOAPIC。
+4. **USB 存储(BOT/SCSI)+ 热插拔轮询**。
+5. **安全收口**:guard page、seccomp 子集、`AT_RANDOM` 之外的栈/堆随机化。
+6. **glibc 覆盖面扩展**:多线程程序、`dlopen`、常用 IFUNC 库(如 libm)。
+
+---
+
+## 8. 固定流程与产物
+
+- 构建:`build.ps1`(含 UEFI `BOOTIA32.EFI`),ISO:`build.ps1 -Iso`
+- 回归:`verify_release.py`、`test_realso.py`、`test_glibc.py`、`test_usb.py`(必要时 audio/smp/e1000/virtio/fs)
+- 打包:`release.ps1 -NoBuild -NoVerify` → `release\muos-v1.3-win32-x86.zip`
+- 约束:仅本地 commit,不 push;tag `v1.3`

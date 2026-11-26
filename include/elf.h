@@ -131,6 +131,13 @@ int elf32_load_program(const void* image, uint32_t image_size,
                        uint32_t load_base, uint32_t load_limit,
                        elf32_load_info_t* info);
 
+/* Map PT_LOAD segments only, never touching relocations. Used for a
+ * PT_INTERP loader: real ld.so (glibc) relocates itself at startup and
+ * carries TLS relocations the kernel loader does not implement. */
+int elf32_map_only(const void* image, uint32_t image_size,
+                   uint32_t load_base, uint32_t load_limit,
+                   elf32_load_info_t* info);
+
 /* Header/segment range validation without writing memory (execve precheck). */
 int elf32_validate(const void* image, uint32_t image_size,
                    uint32_t load_base, uint32_t load_limit,

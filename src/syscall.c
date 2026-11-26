@@ -4242,6 +4242,15 @@ static uint32_t do_mmap(uint32_t addr, uint32_t len, uint32_t prot,
         fsize = fs_fd_size(slot);
     } else if (kind == USER_FD_VFILE) {
         fsize = user_fd_vfile(fd, &data);   /* read-only kernel snapshot */
+    } else if (kind == USER_FD_MODULE) {
+        /* -initrd module: the blob is already in memory, so map it by
+         * copying. Real glibc ld.so mmaps libc.so.6 this way. */
+        int mi = -1;
+        uint32_t ms = 0, me = 0;
+        if (!user_fd_module(fd, &mi) || !modules_get((uint32_t)mi, &ms, &me))
+            return err(ERR_EBADF);
+        data = (const char*)ms;
+        fsize = me - ms;
     } else {
         return err(ERR_ENODEV);
     }

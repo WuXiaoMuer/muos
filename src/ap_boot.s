@@ -52,6 +52,14 @@ ap_pm:
     mov eax, cr0
     or eax, 0x80000000
     mov cr0, eax
+    ; SSE state must mirror the BSP: clear EM/TS, set MP, enable OSFXSR.
+    mov eax, cr0
+    and eax, 0xFFFFFFF3
+    or eax, 0x2
+    mov cr0, eax
+    mov eax, cr4
+    or eax, 0x600
+    mov cr4, eax
     mov esp, [ebx + 0x3C]
     push dword [ebx + 0x40]
     mov eax, [ebx + 0x44]

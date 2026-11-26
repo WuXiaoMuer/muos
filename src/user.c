@@ -555,6 +555,8 @@ bool_t user_handle_fault(registers_t* regs) {
     if (regs->int_no == 14) {
         serial_write(" CR2="); serial_hex(cr2);
     }
+    serial_write(" EAX="); serial_hex(regs->eax);
+    serial_write(" UESP="); serial_hex(regs->useresp);
     serial_write("\n");
 
     /* The scheduler either switches to another process (returns here so
@@ -685,12 +687,15 @@ static int user_load_for_exec(const void* img, uint32_t img_size,
     if (interp_find(li->interp, &iimg, &isz) != 0) return -5;
 
     elf32_load_info_t ii;
-    rc = elf32_load_ex(iimg, isz, USER_INTERP_BASE,
-                       USER_END - USER_STACK_RESERVE, &ii);
+    rc = elf32_map_only(iimg, isz, USER_INTERP_BASE,
+                        USER_END - USER_STACK_RESERVE, &ii);
     if (rc != 0) return -6;
 
     *entry_out = ii.entry;      /* enter ld-mu.so, it jumps to AT_ENTRY */
     *interp_base = ii.base;
+    /* The heap/mmap arena grows from the end of everything mapped by this
+     * exec, so the interpreter window must be accounted for too. */
+    if (ii.image_end > li->image_end) li->image_end = ii.image_end;
     return 0;
 }
 

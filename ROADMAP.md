@@ -54,7 +54,8 @@
 - [x] `PT_INTERP` 解释器路径解析(MuFS `/lib/...` 优先,回退内嵌 blob),解释器映射到 `0x08200000`,`AT_BASE` 指向其 load bias
 - [x] 共享库(`ET_DYN .so`)映射 + 动态链接器 `ld-mu.so`(`DT_NEEDED` 递归装载、SysV hash **与 .gnu.hash** 符号解析、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`);`run dyn` 实测 `DYN-OK`(libmu.so 用 GNU hash 构建)
 - [x] 静态 TLS:`PT_TLS` 解析 + 变体 II 布局(TP `0x08780000`,主程序块贴 TP、库向下)、`.tdata/.tbss` 复制清零、`gs:0` 自指针、`set_thread_area(243)` + 选择子 `0x33`;支持 `R_386_TLS_TPOFF/IE/GOTIE/LE/IE_32/LE_32/TPOFF32/DTPMOD32/DTPOFF32` 与 `%eax` 传参的 `__tls_get_addr`;`run tls` 实测 `TLS-OK`
-- [x] 真实 musl 动态链接:Alpine i386 动态 BusyBox + `ld-musl-i386.so.1` + `libc.musl-x86.so.1` 以 `-initrd` 模块进入,内核以 `/lib/<module>` 只读文件暴露大于 64KB 的库,`interp_find` 按基名找到解释器,musl 自行解析 `DT_NEEDED` 并运行 `echo/uname/ls`(`tools/test_realso.py`);真实 glibc 与交互式 shell 尚未验证
+- [x] 真实 musl 动态链接:Alpine i386 动态 BusyBox + `ld-musl-i386.so.1` + `libc.musl-x86.so.1` 以 `-initrd` 模块进入,内核以 `/lib/<module>` 只读文件暴露大于 64KB 的库,`interp_find` 按基名找到解释器,musl 自行解析 `DT_NEEDED` 并运行 `echo/uname/ls`(`tools/test_realso.py`);交互式 shell 尚未验证
+- [x] 真实 glibc 动态链接:Debian 12 i386 `libc6_2.36` 的 `ld-linux.so.2`/`libc.so.6` + `coreutils` 的 `true/echo` 作为 4 个 `-initrd` 模块,内核只映射解释器段(`elf32_map_only`),glibc 自行完成 RELATIVE/RELR/TLS 自举、`openat/statx/mmap2/mprotect` 映射 libc;`tools/test_glibc.py` 校验 `mods count=4`、加载器入口、`true` 退出码 0、`echo GLIBC-OK` 且无 fault
 
 ### P4 平台外设
 - [x] ATA PIO(primary master,28-bit LBA)块设备 `/dev/hda`,读/写/部分扇区 RMW;`tools/test_ata.py` 两次启动验证持久化
@@ -171,7 +172,7 @@
 - [x] higher-half 内核(0xC0000000),用户窗口 PDE 私有、其余 PDE 共享内核 identity + high 映射
 - [x] 网卡(RTL8139 + Intel E1000 + virtio-net)+ IPv4 socket ABI(ARP/ICMP/UDP)+ DHCP + 最小 TCP(SOCK_STREAM);[x] VBE 线性帧缓冲(ISO 路径);[x] IRQ 驱动方式(PCI interrupt line → PIC,handler 只置位+屏蔽,下一 tick 收包后解屏蔽;无中断线时回退轮询);MuFS 仍是整槽布局,无块分配位图/碎片整理
 - [x] 符号版本化:解析 `DT_VERSYM/DT_VERDEF/DT_VERNEED`,按版本名筛选提供者并处理隐藏版本位;未版本化 `.so` 仍兼容
-- [ ] 动态链接器兼容真实 libc 产物(仍未用真实 glibc/musl `.so` 端到端验证;`.gnu.hash`/TLS/`R_386_COPY`/`IRELATIVE` 已支持)
+- [x] 动态链接器兼容真实 libc 产物:真实 musl(Alpine BusyBox + `ld-musl-i386.so.1`,`tools/test_realso.py`)与真实 **glibc 2.36**(Debian 12 i386 `ld-linux.so.2` + `libc.so.6` + coreutils `true/echo`,`tools/test_glibc.py`)均端到端跑通;为此新增解释器只映射(`elf32_map_only`,glibc 自行重定位)、模块 fd 的 `mmap2`、mmap bump 区从解释器末尾起算、SSE/SSE2 启用
 - [x] `MAP_SHARED` 写回文件;`munmap` 释放页帧/交换槽;`mprotect` 支持只读(PTE bit9)与 `PROT_NONE`(PTE bit10,读写均按违规故障),未映射页先缺页建立零页再施加保护(`run mmapfile` 的 `mprotect-remap-ok`)
 - [x] 安全基础:SMEP(CPUID leaf7 EBX bit7 时置 CR4 bit20);弱 ASLR(栈顶 0..7 页、`AT_RANDOM` 使库基址偏移 0..31 页)
 - [x] uid/gid 与文件权限:MuFS 元数据保存 owner/mode(v2),`getuid/getgid/setuid/setgid` 生效,open/access 按 rwx 检查(目录需 x),chmod/chown 落盘;`run perm` 实测非 root 读 0600 被拒、读 0644 成功

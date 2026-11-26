@@ -281,6 +281,14 @@ int elf32_load_program(const void* image, uint32_t image_size,
     return ELF_OK;
 }
 
+int elf32_map_only(const void* image, uint32_t image_size,
+                   uint32_t load_base, uint32_t load_limit,
+                   elf32_load_info_t* info) {
+    uint32_t dyn_va = 0;
+    return elf_map_segments(image, image_size, load_base, load_limit,
+                            info, &dyn_va);
+}
+
 int elf32_load(const void* image, uint32_t image_size,
                uint32_t load_base, uint32_t load_limit,
                uint32_t* entry_out, uint32_t* end_out) {

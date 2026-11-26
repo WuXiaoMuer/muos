@@ -230,6 +230,21 @@ void mm_enable_paging(void) {
     cr0 |= 0x00010000;  /* Set WP bit */
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0));
 
+    /* SSE/SSE2 support: glibc's libc.so.6 uses SSE2 in its string/byte
+     * routines (first movd/pxor in memchr raising #UD otherwise). Clear
+     * CR0.EM/TS, set CR0.MP, and enable CR4.OSFXSR + OSXMMEXCPT. */
+    {
+        uint32_t c0;
+        __asm__ volatile ("mov %%cr0, %0" : "=r"(c0));
+        c0 &= ~0xCu;        /* EM = bit2, TS = bit3 */
+        c0 |= 0x2u;         /* MP = bit1 */
+        __asm__ volatile ("mov %0, %%cr0" : : "r"(c0));
+        uint32_t c4;
+        __asm__ volatile ("mov %%cr4, %0" : "=r"(c4));
+        c4 |= (1u << 9) | (1u << 10);
+        __asm__ volatile ("mov %0, %%cr4" : : "r"(c4));
+    }
+
     /* SMEP (CR4 bit20) when the CPU advertises it: the kernel must never
      * execute code from user pages. Guard the CPUID leaf-7 check. */
     uint32_t max_leaf = 0, ebx7 = 0;

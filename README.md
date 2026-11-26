@@ -62,7 +62,8 @@ muos/
 ├── build.ps1        一键构建 / 运行 / ISO / 清理(含用户程序构建与 ELF 嵌入)
 ├── tools/           构建/测试工具(make_iso.py、qmp_shell.py、test_busybox.py、
 │                    test_ata.py、verify_release.py、screendump.py、
-│                    make_fs_images.py、test_fs_read.py、test_realso.py、test_wm.py、
+│                    make_fs_images.py、test_fs_read.py、test_realso.py、
+│                    test_glibc.py、test_wm.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -156,6 +157,8 @@ python tools\test_ata.py
 python tools\test_fs_read.py
 # 真实 musl 动态链接(需 build\alpine\files 下的三个文件,见下文)
 python tools\test_realso.py
+# 真实 glibc 动态链接(Debian 12 i386 libc6 + coreutils,见下文)
+python tools\test_glibc.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -276,7 +279,7 @@ hello 演示:CS 寄存器(确认 0x1B)、argc/argv、C 计算、brk 堆、`uname
 - fd 表统一管理 0..10:`0/1/2` 初始为 stdin/stdout/stderr,`dup/dup2` 可把任意文件/设备 fd 重定向到 0..2(或反之);文件 fd 映射 RAM FS 槽位并维护字节偏移,目录 fd 保存绝对路径与目录项序号。文件槽位带引用计数:`unlink` 后数据保留到最后一个 fd 关闭,`dup/fork` 快照都会计数;每条 fd 记录还保存打开标志与描述符标志:`O_APPEND` 写入从 EOF 开始,`O_NONBLOCK` 使 console/pipe 读写立即返回 `EAGAIN`,`fcntl(F_GETFL/F_SETFL)` 可读取/切换,`FD_CLOEXEC` 在成功 `execve` 后自动关闭,`FILE/EXT` 按 `O_ACCMODE` 拒绝越权读写。
 - `mmap` 支持匿名与文件映射:匿名走沙箱 bump 区;文件映射把 RAM FS/`/proc` 快照内容按页拷入沙箱并零填充尾部,`old_mmap` 偏移按字节、`mmap2` 偏移按页;`MAP_FIXED` 在沙箱范围内允许覆盖(动态加载器可自行选址)。**`MAP_SHARED` 写回**已实现:`msync(144)`、`munmap` 或进程退出时把映射页写回文件(受 `fs_write_at` 的 64KB 上限约束);`munmap` 真正释放页帧/交换槽;`mprotect` 支持 `PROT_NONE`(读写都按违规故障杀掉进程,PTE bit10)与只读保护(PTE bit9),未映射页先由缺页处理建立零页再施加保护。地址空间同时维护一张按 start 排序的 VMA 表(24 项,记录范围/保护位/MAP 标志/文件偏移):fork 复制、`CLONE_THREAD` 共享、`execve` 清空,mmap/mremap/munmap 与 mprotect 均更新它,`/proc/<pid>/maps` 直接由该表生成。
 - 动态链接:`PT_INTERP` 镜像由内核只映射段(不自行重定位),再把解释器 `ld-mu.so` 映射到 `0x08200000`、以 auxv 的 `AT_PHDR/AT_ENTRY/AT_BASE` 传给用户态链接器;`ld-mu.so` 按 `DT_NEEDED` 从 `/lib` 读 `.so`(SysV `.hash` **与 `.gnu.hash`** 均可解析符号)、应用 `R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`,最后跳到 `AT_ENTRY`。`run dyn` 会先把内嵌的 `ld-mu.so`/`libmu.so` 写入 MuFS 再运行(其中 libmu.so 使用 GNU hash 构建,用来覆盖 `.gnu.hash` 路径);解释器路径优先取 MuFS,缺失时回退到内嵌 blob。
-- 静态 TLS(i386 变体 II):`ld-mu.so` 解析每个对象的 `PT_TLS`,在 `0x08780000` 的 TLS 区按“主程序最靠近 TP、其余库向下排列”布局,复制 `.tdata`、清零 `.tbss`,把自指针写入 `gs:0` 并通过 `set_thread_area(243)` 设置 GDT 槽 6、加载选择子 `0x33`。支持 `R_386_TLS_TPOFF/IE/GOTIE/LE/IE_32/LE_32/TPOFF32`(负偏移)与 `R_386_TLS_DTPMOD32/DTPOFF32`,并提供 `%eax` 传参约定的 `__tls_get_addr` 入口;`run tls` 实测 initial-exec 与 global-dynamic 两种模型(`TLS-OK`)。符号版本化:解析 `DT_VERSYM/DT_VERDEF/DT_VERNEED`,按 `verneed` 的版本名筛选提供者、隐藏版本位(`0x8000`)生效;自研 `.so` 无版本表时按未版本化兼容。尚未用真实 glibc/musl `.so` 做端到端验证。
+- 静态 TLS(i386 变体 II):`ld-mu.so` 解析每个对象的 `PT_TLS`,在 `0x08780000` 的 TLS 区按“主程序最靠近 TP、其余库向下排列”布局,复制 `.tdata`、清零 `.tbss`,把自指针写入 `gs:0` 并通过 `set_thread_area(243)` 设置 GDT 槽 6、加载选择子 `0x33`。支持 `R_386_TLS_TPOFF/IE/GOTIE/LE/IE_32/LE_32/TPOFF32`(负偏移)与 `R_386_TLS_DTPMOD32/DTPOFF32`,并提供 `%eax` 传参约定的 `__tls_get_addr` 入口;`run tls` 实测 initial-exec 与 global-dynamic 两种模型(`TLS-OK`)。符号版本化:解析 `DT_VERSYM/DT_VERDEF/DT_VERNEED`,按 `verneed` 的版本名筛选提供者、隐藏版本位(`0x8000`)生效;自研 `.so` 无版本表时按未版本化兼容。真实 musl(见下节)与**真实 glibc 2.36**(Debian 12 i386,`tools/test_glibc.py`)都已端到端跑通。
 - 网络:`pci.c` 用 0xCF8/0xCFC 枚举,`net.c` 先试 RTL8139(10EC:8139),找不到再试 Intel E1000(8086:100E);RTL 路径轮询 ISR 处理 32K RX 环与 4 个 TX 描述符,E1000 路径把 BAR0(128KB)以 uncached 方式映射到 `0xE0000000`、用 16 项 RX / 8 项 TX 描述符环(2KB 缓冲,描述符地址经 `mm_virt_to_phys`)与 EEPROM 读取 MAC,轮询描述符 DD 位收发;两种驱动共享同一套协议栈。实现了 ARP 缓存/请求应答、IPv4 收发与校验和、ICMP echo 应答、UDP、**DHCP 客户端**(DISCOVER/OFFER/REQUEST/ACK,开机自动配置 10.0.2.x,失败时回退静态 10.0.2.15)以及**TCP**(SYN/SYN-ACK/ACK 握手、PSH 数据、FIN/ACK 关闭、**8 段发送队列 + 队列头 RTO 重传/指数退避**、**慢开始 + CUBIC 拥塞避免(整数实现,C=0.4/beta=0.7)**、**接收端乱序重排队列(4 段,按 rcv_nxt 连续推进)**、**对端通告窗口跟踪**、**SACK 选项(发送队列记分板,重传跳过已确认收到的段)**、**时间戳选项(TSval/TSecr 协商与回显)**、**零窗口 persist 探测(1 字节探针,不缩窗、不放弃连接)**)和 127.0.0.1 回环;内核内置 port 7 echo 服务用于自测。socket ABI 提供 `socket/bind/connect/listen/accept/send/recv/sendto/recvfrom/shutdown/getsockname/getpeername`(以及旧式 `socketcall(102)`),并补充 **`socketpair`(AF_UNIX 内核内成对收发队列,8KB 环形缓冲,无需网卡)**、**`sendmsg/recvmsg`(iovec 聚合/散射)** 与 **`getsockopt/setsockopt`(SO_TYPE/SO_ERROR/SO_RCVBUF/SO_SNDBUF/TCP_NODELAY)**,fd 16–23 对应 8 个 socket 槽;`run net` 实测 ICMP ping 与 UDP DNS,`run tcp` 实测两条并发连接的握手/回显、真实 `getsockname/getpeername`、`bind/listen/accept` 自连接的双向收发,以及 `socketpair`+`getsockopt`+`sendmsg/recvmsg`+`shutdown(SHUT_WR)`(`shutdown` 让 AF_UNIX 对端在排空后读 EOF,`close` 也置对端 EOF 标记);8KB 环满时 `send` 阻塞,对端 `recv` 腾出空间后由内核替阻塞方完成发送并唤醒;socket fd 支持 `poll/select` 就绪(数据/空间/EOF-HUP)与 `fcntl(F_GETFL/F_SETFL)` 的 `O_NONBLOCK`(TCP 窗口满时 send、非阻塞 connect 返回 `EINPROGRESS` 并在握手后由 `poll(POLLOUT)` 报告就绪);启动时另跑一次纯内存乱序重排自检(`TCP-REORDER-OK`)、CUBIC 参数/曲线自检(`TCP-CUBIC-OK`),以及 SACK 记分板与时间戳协商自检(`TCP-SACK-OK`/`TCP-TS-OK`)。DHCP 等待期间每个时钟 tick 让出 CPU(`sti; hlt; cli`),让 QEMU 主循环/slirp 能处理报文。`-nic user,model=rtl8139`、`model=e1000` 或 `model=virtio-net-pci` 均可启用;网卡默认走 **IRQ 模式**(读 PCI 配置 0x3C 的 interrupt line,handler 只置位并屏蔽线路,下一时钟 tick 收包后解屏蔽;无可用线路时回退每 tick 轮询),串口打印 `[net] IRQ line N enabled` 与首次投递确认;`tools/test_e1000.py`/`tools/test_virtio.py` 分别验证两代驱动的 `NET-OK`/`TCP-OK`/`BACC-OK` 与中断投递。
 - 音频:Intel 82801AA AC'97(QEMU `-device AC97`,`8086:2415`),BAR0 为混音器、BAR1 为总线主控;冷复位后轮询 `GLOB_STA` 的 primary-codec-ready,设置主音量/PCM 输出 0dB 与 48kHz 采样率,32 项描述符表指向 64KB 静态缓冲并循环播放 440Hz 方波;总线主控到达 LVI 会置 DCH 停住,`audio_tick()` 在 100Hz tick 中检测并重新挂环。`sound` 播放、`sound off` 停止、`sound info` 打印 CR/SR/CIV/PICB;`tools/test_audio.py` 用两次采样证明 DMA 位置推进且无 DCH/FIFO 错误。
 - SMP/APIC:`smp_init` 解析 ACPI MADT(LAPIC 基址、首个 I/O APIC、启用 CPU 的 APIC id),把 LAPIC 以 uncached 映射并写 SVR 打开;此后对每个 AP 用 INIT-SIPI-SIPI 启动,`ap_boot.s` 跳板(物理 0x8000,参数块 0x7F00)从实模式切到保护模式、装载内核 CR3 并跳到高半区 `ap_entry`,AP 在那里自旋心跳;`cpus` 打印 CPU 数、LAPIC/IOAPIC 与心跳,`tools/test_smp.py` 在 `-smp 2` 下校验。BSP 仍用 PIC 处理外设中断。
@@ -355,6 +358,27 @@ muos> execmod 0 dd if=/dev/zero of=/z.bin bs=16 count=1
 - 时间戳来自 CMOS RTC。无磁盘时文件系统是纯 RAM(重启丢失);带 `-drive` 时 MuFS 把命名空间与文件数据写到盘上,`date`/`ls -l`/`stat` 显示真实时间,`touch`/`utimensat` 会实际修改 atime/mtime 并持久化。
 - MuFS 布局:扇区 0 超级块(`MUFS` 魔数 + 版本 + generation),扇区 2–8 文件/目录元数据表,扇区 16 起每槽 128 扇区(64KB)。每次 `create/write/truncate/delete/rename/mkdir` 都写穿元数据表,数据只写涉及的扇区;`fsync(118)/sync(36)` 触发全量刷新。磁盘首次使用时自动格式化。
 - 首次运行会分配 257 页连续内存做模块副本;256MB 内存下正常。
+
+### 真实 glibc 动态链接(Debian 12 i386)
+
+除 musl 外,也把**真实 glibc 2.36** 的加载器与 libc 跑通:
+
+```powershell
+# 从 Debian 12 i386 包中取出四个文件(ar + data.tar.xz,脚本 build\glibc\extract.py)
+build\glibc\files\bin\true                    # 34664B,PT_INTERP 为 /lib/ld-linux.so.2
+build\glibc\files\bin\echo                    # 38760B
+build\glibc\files\lib\ld-linux.so.2           # 212472B,真实 glibc 动态加载器(ET_DYN)
+build\glibc\files\lib\libc.so.6               # 2225200B,真实 glibc
+python tools\test_glibc.py
+```
+
+源码包:`libc6_2.36-9+deb12u14_i386.deb` 与 `coreutils_9.1-1_i386.deb`(deb.debian.org)。`execmod 0` 映射 `true` 后,内核按 `PT_INTERP` 从模块里找到 `ld-linux.so.2`,把它映射到 `0x08200000`;glibc 加载器自己完成自重定位、用 `openat/statx/mmap2/mprotect` 把 `libc.so.6` 映射进沙箱并按 `DT_NEEDED` 链接,最后跳到 `AT_ENTRY`。实测 `true` 退出码 0,`execmod 1 GLIBC-OK` 打印 `GLIBC-OK`(`tools/test_glibc.py` PASS)。
+
+为跑通 glibc 补齐的内核行为:
+- **解释器只映射段**:`elf32_map_only()` 不应用任何重定位,glibc `ld.so` 由自己完成 RELATIVE/RELR/TLS 自举(它对 `R_386_TLS_DTPMOD32` 的自重定位内核并不实现)。
+- **mmap 支持模块文件**:`ld.so` 用 `mmap2(fd=3)` 映射 libc,而该 fd 是 `-initrd` 模块(`USER_FD_MODULE`),do_mmap 现在直接从模块物理地址拷贝。
+- **bump 区从解释器末尾起算**:mmap 匿名区起点改为 `max(主程序, 解释器) image_end`,否则默认的堆地址会覆盖 `0x08200000` 的解释器镜像(第一版故障就是这里)。
+- **开启 SSE/SSE2**:glibc 的 `memchr` 等函数直接使用 `movd/pxor`,需要清 `CR0.EM/TS`、置 `CR0.MP` 与 `CR4.OSFXSR|OSXMMEXCPT`(BSP 在 `mm_enable_paging`,AP 在 `ap_boot.s`)。
 
 ## 自检套件
 
