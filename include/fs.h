@@ -2,15 +2,19 @@
 #define MUOS_FS_H
 #include "types.h"
 
-#define FS_MAX_FILES    16
-#define FS_MAX_DIRS     16
+#define FS_MAX_FILES    64
+#define FS_MAX_DIRS     32
 #define FS_MAX_NAME     64      /* full path relative to root, no leading '/' */
-#define FS_MAX_SIZE     65536   /* 64KB per file; room for a static i386 ELF */
+#define FS_MAX_SIZE     (3u * 1024u * 1024u)   /* 3MB per file */
+
+/* On-disk block map kept in RAM for the MuFS block allocator. */
+#define FS_DIRECT_BLOCKS 8
 
 typedef struct {
     char   name[FS_MAX_NAME];
-    char   data[FS_MAX_SIZE];
+    char*  data;      /* lazily allocated page-backed buffer (NULL = empty) */
     uint32_t size;
+    uint32_t capacity;/* allocated bytes, multiple of PAGE_SIZE */
     uint32_t used;    /* 1 = in use */
     uint32_t deleted; /* unlinked but still open: name cleared, data kept */
     uint32_t refs;    /* open fd count referencing this slot */
@@ -20,6 +24,8 @@ typedef struct {
     uint32_t uid;     /* owner (root = 0) */
     uint32_t gid;
     uint16_t mode;    /* permission bits, e.g. 0644 */
+    uint32_t blocks[FS_DIRECT_BLOCKS];  /* MuFS data blocks (4KB each) */
+    uint32_t indirect;                  /* single-indirect block, 0 = none */
 } fs_file_t;
 
 typedef struct {

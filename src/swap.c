@@ -12,7 +12,7 @@
 #include "string.h"
 #include "serial.h"
 
-#define SWAP_RESERVED_LBA    4096u      /* keep the first 2MB for MuFS */
+#define SWAP_RESERVED_LBA    8192u      /* keep the first 4MB for MuFS v3 */
 #define SWAP_MAX_SECTORS     65536u     /* 32MB */
 #define SWAP_SECTORS_PER_SLOT 8u        /* 4KB page */
 #define SWAP_MAX_SLOTS       (SWAP_MAX_SECTORS / SWAP_SECTORS_PER_SLOT)

@@ -8,10 +8,10 @@
 - **Ring3 用户态**:TSS + `int 0x80` 系统调用(Linux i386 编号)+ ELF32 加载器,在 0x08048000 起的用户窗口内运行 C 程序(默认 8MB,`build.ps1 -SandboxMB` 可改为 8/12/16/32MB 等 4MB 倍数);每个进程有独立页目录(CR3 切换),**fork 为写时复制**(共享页只读,首次写才复制一页),100Hz 抢占轮转;ELF 可来自内核内嵌(`run`)、RAM FS(`exec hello.elf`)或 Multiboot 模块;支持 ET_EXEC 与 ET_DYN(PIE,`run pie`);用户态故障只杀进程,不 panic 内核
 - **进程与信号**:`fork/execve/wait4/waitid`、`clone` 线程(`CLONE_VM/FILES/THREAD/SETTLS`,共享地址空间)、信号 pending/blocked 掩码与 `signal/sigaction/rt_sigaction/sigprocmask`、handler + sigreturn trampoline、默认终止动作、`alarm`;阻塞 `wait4/waitid/poll/read` 在管道/键盘/定时器事件上唤醒
 - **Linux ABI**:退出/stdio、文件 fd、`brk`/匿名 `mmap`、`uname`、i386 TLS;多级 RAM FS(`mkdir/rmdir`、子目录路径解析)与普通文件:`open/read/write/lseek/close`、`getdents(64)`、`stat/lstat/fstat(64)`/`statx`、`access`、`getcwd`、`writev/readv`、`unlink/rename`、`utimes` 族;虚拟 `/dev/null|zero|console`、`/proc/{meminfo,uptime,version,cpuinfo,mounts,loadavg,stat,maps}`、`/proc/<pid>/{stat,status,comm,cmdline,maps}` 与 `/etc/mtab`,并由 `statfs/sysinfo` 支撑 `df/free`;`pipe/pipe2` 支撑真实 shell 管道,`/bin/<applet>` 映射到 BusyBox 模块;`/dev/hda` 提供 ATA PIO 块设备(跨启动持久化)
-- **ATA 磁盘 + MuFS**:primary master PIO / 28-bit LBA,`/dev/hda` 字节级读写(部分扇区读改写);扇区 0 超级块、元数据表、16×64KB 数据槽,所有文件变更写穿、`fsync/sync` 全量刷新、开机自动挂载(无盘时退回纯 RAM FS);`tools/test_ata.py` 两次启动验证文件内容与裸扇区数据都保留
+- **ATA 磁盘 + MuFS**:primary master PIO / 28-bit LBA,`/dev/hda` 字节级读写(部分扇区读改写);**MuFS v3** 4KB 块分配 + 块位图 + inode(8 直接块 + 单间接块)+ 元数据日志,4MB 区域可放 64 个文件(单文件最大 3MB)和 32 个目录;所有文件变更写穿、`fsync/sync` 全量刷新、开机自动挂载(无盘时退回纯 RAM FS);`tools/test_ata.py` 两次启动验证小文件、**1MB 文件 + 40 个小文件**与裸扇区数据都保留
 - **分区与真实文件系统**:`part.c` 解析 MBR 与 GPT(保护性 MBR → GPT 表项,过滤 Basic Data GUID),`fat.c` 读取 FAT32(8.3 + VFAT 长名、簇链、子目录)并可创建/覆盖文件(8.3 或自动生成 `NAME~1` 别名 + LFN 项;分配/释放簇链、双 FAT 写穿),`ext2.c` 读取 ext2(超级块/组描述符/12 直接块 + 单/双/三级间接)并可创建/覆盖文件(块与 inode 位图分配、目录项插入/分裂、更新空闲计数);两个卷以 `/fat`、`/ext2` 挂载进 VFS,用户程序可直接 `open/read/write/stat/getdents/unlink/rename/mkdir/rmdir`(支持文件与目录改名,open 支持 `O_CREAT/O_TRUNC`;写路径每次把整文件回写到卷,暂存缓冲按需从内核堆分配、8MB 上限,ext2 写支持直接 + 单/双级间接,超出返回 EFBIG);检测到分区表时 MuFS 不再格式化该盘;MuFS 元数据提交带写前日志(扇区 9–15,挂载时重放未完成提交)。`tools/test_fs_read.py` 用生成的 MBR/GPT FAT32 与 ext2 镜像验证 `part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write`、`run vfs` 挂载读取/写入/删除/重命名/建目录/删目录与二次启动持久化
 - **外部 ELF / Multiboot modules**:`qemu -kernel ... -initrd program` 直接加载任意静态 ELF,Shell `mods` / `execmod <n> [args...]`;已验证 **Alpine 静态 i386 BusyBox 1.36.1** 可运行 `echo`、`ls /`、`cat /notes.txt`、`pwd`、`id`、`uname -a`、`wc`、`grep`、`head/tail`、`sort`、`sed`、`cut`、`od`、`md5sum`、`stat`、`du`、`date`、`cp/rm/mv/touch`、`free`、`df`、`dd`、`uptime`、`ps`,以及 **BusyBox shell 执行外部 applet 与管道**:`sh -c 'echo hi | cat'`、`sh -c 'ls | wc -l'`
-- **RAM 文件系统**:16 文件槽 × 64KB + 16 目录槽(多级路径,足够存放静态 i386 ELF)+ 全屏文本编辑器
+- **RAM 文件系统**:64 文件槽 + 32 目录槽(多级路径),文件数据按页动态分配、单文件上限 3MB,足以存放静态 i386 ELF 与中等规模资源;另有全屏文本编辑器
 - **MuOS v1.3 桌面(`desktop`/`gui`)**:文本模式 Win7 风格 GUI(任务栏、开始菜单、窗口 z-order、Calculator),启动 logo 为立体 ASCII 字标
 - **像素窗口管理器(`pixel`,ISO/VBE)**:每个窗口独立 32-bit 后备缓冲 + 合成器 + 全屏双缓冲(`fb_blit32`),鼠标拖动标题栏/点击关闭/聚焦置顶、键盘输入到焦点窗口;文本窗口带可拖动滚动条,`Widgets` 窗口提供按钮(Say Hello/Clear Log)、单行输入框(回车发送到 Terminal)、可选择/滚动的列表控件与 **Menu 下拉菜单**;绘制走 8 级裁剪栈(控件视口与任务栏文本均受限);文字用 8×8 字模纵向 2 倍渲染成 8×16,菜单标题使用 2 倍字号(16×16);ESC 返回文本 shell
 - **安全与电源**:SMEP(CPUID 可用时置 CR4 bit20)、弱 ASLR(栈顶 0..7 页随机 + `AT_RANDOM` 驱动库加载基址随机)、**uid/gid 凭据与文件权限**(MuFS 元数据保存 owner/mode,open/access 按 rwx 位检查、root 绕过读写)、ACPI FADT 定位与 S5 关机(`poweroff`) / 8042 复位(`reboot`);`run perm` 实测非 root 子进程读 0600 被拒、读 0644 成功
@@ -50,7 +50,7 @@ muos/
 │   ├── apic.c       LAPIC + ACPI MADT + INIT-SIPI-SIPI 启动 AP(ap_boot.s 跳板)
 │   ├── usb.c        UHCI 主机控制器 + 控制传输 + HID boot 键盘
 │   ├── string.c     freestanding 字符串/内存函数(标准名)
-│   ├── fs.c editor.c win7.c shell.c task.c test.c ...(fs:16×64KB)
+│   ├── fs.c editor.c win7.c shell.c task.c test.c ...(fs:64 文件/3MB,4KB 块)
 │   │   editor: 128×79、10KB 存盘缓冲、PgUp/PgDn;win7: z-order/鼠标/RTC
 ├── user/            Ring3 C 程序(start.s / runtime.c / hello.c / syscall6.s)
 │                    linker.ld(ET_EXEC)与 linker_pie.ld(ET_DYN/PIE);
@@ -63,7 +63,7 @@ muos/
 ├── tools/           构建/测试工具(make_iso.py、qmp_shell.py、test_busybox.py、
 │                    test_ata.py、verify_release.py、screendump.py、
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
-│                    test_glibc.py、test_wm.py、
+│                    test_glibc.py、test_wm.py、test_sdk.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -100,7 +100,7 @@ muos/
 # 日常启动脚本(默认 ISO:VBE + RTL8139,pixel 可用;会先做增量构建)
 .\run.ps1
 .\run.ps1 -Kernel        # 等价于 build.ps1 -Run(无 VBE)
-.\build.ps1 -SandboxMB 16 # 用户沙箱改为 16MB(>=8 且为 4 的倍数)
+.\build.ps1 -SandboxMB 256 # 用户沙箱改为 256MB(默认 64,>=8 且为 4 的倍数)
 .\run.ps1 -Disk          # 额外挂一个 build\ata_disk.img(ATA/MuFS 测试)
 .\run.ps1 -NoBuild       # 不构建,直接启动已有产物
 
@@ -159,6 +159,8 @@ python tools\test_fs_read.py
 python tools\test_realso.py
 # 真实 glibc 动态链接(Debian 12 i386 libc6 + coreutils,见下文)
 python tools\test_glibc.py
+# SDK:用独立目录 + 同一交叉工具链编译并运行一个 MuOS 程序
+python tools\test_sdk.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)
@@ -186,6 +188,18 @@ i686-elf-gcc -nostdlib -T linker.ld -Wl,--no-warn-rwx-segments build\boot.o buil
 qemu-system-i386 -kernel build\kernel.elf -m 256M
 ```
 
+## 编写 MuOS 程序(SDK)
+
+`sdk\` 是不依赖内核源码树的最小开发包:同一套 `i686-elf-gcc` 交叉工具链、`int 0x80` 封装头、链接脚本与示例。
+
+```powershell
+# 编译 sdk\examples\hello.c -> build\sdk\hello.elf
+.\sdk\build.ps1 -Example hello
+python tools\test_sdk.py     # 作为 -initrd 模块启动并校验输出/argv/退出码
+```
+
+SDK 产物是经典 i386 Linux ET_EXEC(0x08048000),因此也能直接被 `execmod`、`/fat` 或 MuFS 中的 `exec` 运行。当前 SDK 只含最小 syscall 封装;后续的包管理器、ports 与 WASI 运行时都会构建在它之上。
+
 ## 两条启动路径
 
 | 路径 | 入口 | 说明 |
@@ -211,7 +225,7 @@ python tools\test_uefi.py    # edk2 IA32 + BOOTIA32.EFI:GOP/RSDP/内存图 → �
 
 UEFI 构建需要 `x86_64-w64-mingw32-gcc/gcc-objcopy`(w64devkit 即可,`-m32` 输出 i386 PE);缺失时 build.ps1 只跳过 EFI 加载器。
 
-**Higher-half**:内核链接在 0xC0100000、物理装载在 0x100000(`AT(ADDR - 0xC0000000)`),ELF 入口 `entry_phys = 0x100000`。`boot.s` 在关分页的物理地址上先建自举页目录(identity 0..8MB + `PDE[768]` 映射物理 0..4MB),打开分页后用绝对地址跳到高半区;`mm_init` 再把全部 RAM 别名到 0xC0000000(1GB 上限恰好是 256 个 PDE)。内核代码、静态数据、页表/heap 都在高地址运行。
+**Higher-half**:内核链接在 0xC0100000、物理装载在 0x100000(`AT(ADDR - 0xC0000000)`),ELF 入口 `entry_phys = 0x100000`。`boot.s` 在关分页的物理地址上先建自举页目录(identity 0..8MB + `PDE[768]` 映射物理 0..4MB),打开分页后用绝对地址跳到高半区;`mm_init` 再把**物理 RAM 全量 identity 映射**,并只把前 16MB 别名到 `0xC0000000`(内核镜像/BSS 足够,高窗口其余部分留给内核堆)。物理内存上限 **3GB**(identity 与 higher-half 空间的分界),QEMU `-m 2G`/`-m 3G` 实测启动与 90 项自检通过。
 
 ISO 路径的引导器自建一个最小 Multiboot info(位于 `0x5600`):先用 BIOS `INT 15h/AX=E820` 收集物理内存图(最多 24 项,按 Multiboot entry 格式写到 `0x5800`),再填 `flags=MEM|MMAP`、`mem_lower/mem_upper`、`mmap_length/mmap_addr`,最后把 EBX 指向该结构。因此 ISO 路径与 `-kernel` 路径使用同一套 E820 解析;只有 BIOS 不支持 E820 时才回退 `mem_upper=32MB`。ISO 引导同时用 BIOS `INT 10h`(VBE 4F00/4F01/4F02)设置线性帧缓冲,并把模式描述符留在 `0x6F00`;内核启动后映射这段显存,把 80×25 文本网格(8×8 字模纵向放大 2 倍)居中画到 800×600。`-kernel` 路径没有 VBE,继续用 VGA 文本模式(两条路径共用同一套 `vga_*` 接口)。
 
@@ -223,7 +237,7 @@ ISO 路径的引导器自建一个最小 Multiboot info(位于 `0x5600`):先用 
 muos> run                 # 运行内核内嵌的 hello
 muos> exec hello.elf      # 从 RAM FS 读取并运行同一个 ELF
 muos> run at              # *at 族测试:mkdirat/openat/fstatat64/renameat/unlinkat
-muos> run append          # O_APPEND 追加写 + fcntl(F_GETFL/F_SETFL) + 只读 fd 拒写 + 64KB 容量短写
+muos> run append          # O_APPEND 追加写 + fcntl(F_GETFL/F_SETFL) + 只读 fd 拒写 + 3MB 容量短写
 muos> run rand            # getrandom(355) 与 /dev/urandom 随机源、非法 flags 拒绝
 muos> run mmapfile        # 文件 mmap + MAP_SHARED/msync + mprotect(PROT_NONE/未映射页)/munmap、truncate/chmod/fsync/getrlimit、/proc/self/maps VMA 校验
 muos> run poll            # poll/select/pselect6/ppoll 就绪语义测试
@@ -265,7 +279,7 @@ muos> run nullpage        # 零页不可映射:mmap(0) 失败、子进程解引�
 
 hello 演示:CS 寄存器(确认 0x1B)、argc/argv、C 计算、brk 堆、`uname`、RAM FS 打开/读取/创建/写入/回读、匿名 `mmap`、键盘 `read`、正常 `exit`;`run at` 另外验证以目录 fd 为基准的 `*at` 路径解析,`run append` 验证 `O_APPEND` 追加、`fcntl` 标志切换、只读 fd 拒写与 64KB 容量下的短写(70KB 写入返回 65536),`run nullpage` 验证零页不可映射(NULL 解引用只杀子进程),`run rand` 验证 `getrandom(355)` 与 `/dev/urandom`,`run mmapfile` 验证文件映射、`MAP_SHARED`+`msync` 写回、`mprotect`(`PROT_NONE` 读写违规、对未映射页先缺页再施加保护)/`munmap`、截断/同步/限额调用,以及 `mmap/mprotect/munmap` 后 `/proc/self/maps` 的输出随地址空间 VMA 表更新,`run poll` 验证 pipe/stdio 的读写就绪位,`run extra` 验证睡眠、资源统计与所有权调用,`run p1` 验证目录改名、打开后 unlink、pipe HUP、超时等待与 `waitid`。`run sig/thread/blkpoll` 覆盖 P2 的进程模型,`run futex` 验证 `futex(240)` 的 WAIT/WAKE、值不匹配 `EAGAIN`、超时 `ETIMEDOUT`、`REQUEUE` 把等待者迁移到第二个地址并唤醒,以及线程退出时按 robust list 清零仍持有的锁字并唤醒等待者(`set/get_robust_list`);`run abi` 覆盖 `prctl/madvise/fadvise64/affinity/tkill/tgkill/sched_yield/O_NONBLOCK/FD_CLOEXEC/mremap/mincore/clock_nanosleep/clock_getres/getcpu`,`run pie` 覆盖 P3 的 ET_DYN 装载,`run dyn` 覆盖 P3 的动态链接(PT_INTERP → ld-mu.so → libmu.so),`run tls` 覆盖静态 TLS(主程序 local-exec、库 initial-exec 与 global-dynamic `__tls_get_addr`),`run ata` 覆盖 P4 的 ATA 块设备(配合 `build/test_ata.py` 做两次启动的持久化验证),`run net` 覆盖 P4 的网卡与 socket ABI(ICMP ping + UDP DNS),`run tcp` 覆盖 TCP 握手/双连接回显/真实 socket 名/非阻塞 connect+`poll(POLLOUT)`/accept 自连接/AF_UNIX socketpair(2KB 大块收发、8KB 写满阻塞与唤醒、socket `poll` 就绪、`fcntl` 非阻塞)/msghdr 收发/`shutdown(SHUT_WR)` 半关闭后对端读 EOF,`run baccept` 覆盖阻塞 accept(子进程延迟连接时父进程让出 CPU,由握手事件唤醒),`pixel` 启动像素窗口管理器(仅 ISO 路径;四个窗口、拖动/关闭/聚焦、滚动条、按钮/输入框/列表/下拉菜单、裁剪栈、任务栏与鼠标箭头)。
 
-- 用户地址空间固定为 `0x08048000` 起 8MB 的**虚拟**窗口(经典 Linux i386 ET_EXEC 地址),每个进程拥有**私有页目录**,但**不再预分配 8MB 物理块**:页目录初始只映射只读 sigreturn trampoline,其余页在首次访问时由缺页处理分配零页(按需分页);调度器切换 CR3 即可切换进程。fork 用页级 COW 共享已有物理页,exec 前释放全部用户页再按新镜像重新缺页装入。
+- 用户地址空间固定为 `0x08048000` 起 **64MB(构建期可配)**的**虚拟**窗口(经典 Linux i386 ET_EXEC 地址),每个进程拥有**私有页目录**,但**不再预分配整块物理内存**:页目录初始只映射只读 sigreturn trampoline,其余页在首次访问时由缺页处理分配零页(按需分页);调度器切换 CR3 即可切换进程。fork 用页级 COW 共享已有物理页,exec 前释放全部用户页再按新镜像重新缺页装入。
 - 进入 Ring3 使用 TSS.esp0 切换内核栈;`int 0x80`(DPL3 门)按 Linux i386 ABI 分发(eax=号,ebx/ecx/edx 传参);Ring3 进程可被 IRQ0 抢占,`wait4/waitid/poll/read` 阻塞时让出 CPU;退出/故障时若无其他可运行进程则恢复 `user_enter` 保存的内核上下文返回 Shell。
 - 已实现调用(按用途分组):
   - 进程/stdio:`exit(1)`、`exit_group(252)`、`fork(2)`、`vfork(190)`、`clone(120,支持 CLONE_VM/FILES/SIGHAND/THREAD/SETTLS/PTID/CTID)`、`waitpid(7)`、`wait4(114)`、`waitid(284)`、`execve(11)`、`pipe(42)`、`pipe2(331)`、`poll(168)/ppoll(309,阻塞)`、`select(82)`、`_newselect(142)`、`pselect6(308)`、`kill(37,真实投递)`、`getpid(20)`、`getppid(64)`、`gettid(224)`、`setpgid/getpgrp/setsid/getpgid/getsid`、`read(3)`、`write(4)`、`readv(145)`、`writev(146)`、uid/gid 及其 32 位变体(24/47/49/50、199-202)、`getgroups(80/205)`;`close(6)` 可关闭 0/1/2
@@ -293,7 +307,7 @@ hello 演示:CS 寄存器(确认 0x1B)、argc/argv、C 计算、brk 堆、`uname
 - `nanosleep` 在单进程/没有其他可运行进程时用 `sti; hlt` 等 PIT tick(100Hz),整机暂停到时间到期;`times` 返回 tick 数,`getrusage` 返回全零结构,`chown/lchown/fchown/fchownat` 只校验目标(不跟踪所有权),`readlink` 对非符号链接返回 `EINVAL`。
 - `*at` 路径解析:绝对路径忽略 dirfd;相对路径在 `AT_FDCWD(-100)` 时按 cwd,在目录 fd 时拼接该 fd 的绝对路径;`fstatat64` 空路径 + `AT_EMPTY_PATH` 直接 stat dirfd,`unlinkat` 的 `AT_REMOVEDIR` 走 rmdir 语义。VFS 暂无符号链接,`readlinkat` 对已存在目标返回 `EINVAL`。
 - 路径统一规范化:支持绝对/相对路径、`.` 与 `..`(父目录越界时停在 `/`)。命名空间 = 扁平 RAM FS 根目录 + `/dev`、`/proc`、`/etc` 虚拟目录;`open` 支持 `O_CREAT/O_TRUNC/O_DIRECTORY`。
-- 沙箱要求物理 RAM > 128MB;ISO 路径现在通过自建 E820 info 获得真实内存图,内存足够时 `exec` 可正常运行,内存不足时才提示并优雅拒绝。沙箱大小在构建期可配(`-SandboxMB`,默认 8);fork 使用页级 COW(帧引用计数 + 写故障内存复制),用户页按需分配(缺页时零页装入);MuFS 盘(无分区表/FAT/ext2)还会在磁盘尾部启用交换区,空闲页低于 128 时按 100Hz 调度节拍换出未共享用户页,`swaptest` 验证写盘→换出→缺页读回,`swapstress` 在 3 个临时地址空间各换出/读回 200 页(共 600 页)并逐字节校验。
+- 沙箱要求物理 RAM 大于窗口末端地址(默认 64MB 窗口,256MB 内存即可);ISO 路径现在通过自建 E820 info 获得真实内存图,内存足够时 `exec` 可正常运行,内存不足时才提示并优雅拒绝。沙箱大小在构建期可配(`-SandboxMB`,默认 64);fork 使用页级 COW(帧引用计数 + 写故障内存复制),用户页按需分配(缺页时零页装入);MuFS 盘(无分区表/FAT/ext2)还会在磁盘尾部启用交换区,空闲页低于 128 时按 100Hz 调度节拍换出未共享用户页,`swaptest` 验证写盘→换出→缺页读回,`swapstress` 在 3 个临时地址空间各换出/读回 200 页(共 600 页)并逐字节校验。
 
 ## 真实 Linux 二进制(BusyBox)
 
@@ -335,7 +349,7 @@ build\alpine\files\lib\libc.musl-x86.so.1          # 同一文件的 libc 别名
 python tools\test_realso.py
 ```
 
-源码包:`https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86/musl-1.2.5-r4.apk` 与 `busybox-1.36.1-r31.apk`。内核把 `-initrd` 模块按文件名暴露成 `/lib/<name>` 只读文件(超过 64KB RAM FS 槽位),`interp_find` 也按基名查找解释器;随后由 musl 自己解析 `DT_NEEDED`、映射 libc 并运行 applet。实测 `execmod 0 echo REAL-SO-OK`、`uname -a`、`ls /` 全部通过。
+源码包:`https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86/musl-1.2.5-r4.apk` 与 `busybox-1.36.1-r31.apk`。内核把 `-initrd` 模块按文件名暴露成 `/lib/<name>` 只读文件,`interp_find` 也按基名查找解释器;随后由 musl 自己解析 `DT_NEEDED`、映射 libc 并运行 applet。实测 `execmod 0 echo REAL-SO-OK`、`uname -a`、`ls /` 全部通过。
 
 ```text
 muos> execmod 0 free
@@ -352,11 +366,11 @@ muos> execmod 0 dd if=/dev/zero of=/z.bin bs=16 count=1
 ```
 
 注意:
-- BusyBox 静态包约 1MB,OS 模块只接受外部 `-initrd`,不放进 64KB RAM FS。
+- BusyBox 静态包约 1MB,OS 模块只接受外部 `-initrd`,不放进 MuFS(单文件上限 3MB,已可容纳 1MB 级程序,但模块路径更省 RAM)。
 - RAM FS 已支持多级目录(`mkdir/rmdir`、`mkdir -p`、跨目录 `cp/mv`),虚拟 `/dev`、`/proc`、`/etc`、`/bin` 只读;`*at` 族支持 dirfd 相对路径,目录 `rename` 整棵子树改名。进程是**每进程地址空间 + 抢占并发**:fork 页级 COW 共享物理页、用户页按需缺页分配;`clone(CLONE_VM)` 支持线程,`kill` 真实投递信号(含 SIGTERM/SIGKILL 默认终止)。
 - BusyBox shell 已能通过虚拟 `/bin/<applet>` → BusyBox 模块执行外部 applet,并跑通管道:`sh -c 'echo hi | cat'`、`sh -c 'ls | wc -l'`(管道读端为空时会阻塞,直到写端写入或关闭)。`pipe/pipe2` 是 8 个 4KB 环形缓冲,管道写满会截断返回部分写入。
 - 时间戳来自 CMOS RTC。无磁盘时文件系统是纯 RAM(重启丢失);带 `-drive` 时 MuFS 把命名空间与文件数据写到盘上,`date`/`ls -l`/`stat` 显示真实时间,`touch`/`utimensat` 会实际修改 atime/mtime 并持久化。
-- MuFS 布局:扇区 0 超级块(`MUFS` 魔数 + 版本 + generation),扇区 2–8 文件/目录元数据表,扇区 16 起每槽 128 扇区(64KB)。每次 `create/write/truncate/delete/rename/mkdir` 都写穿元数据表,数据只写涉及的扇区;`fsync(118)/sync(36)` 触发全量刷新。磁盘首次使用时自动格式化。
+- MuFS 布局(**v3**):块 0 超级块(`MUFS` 魔数 + 版本 + generation),块 1 块位图,块 2–4 inode 表(64 项 × 144B),块 5 目录表(32 项),块 6–11 元数据日志,块 12 起为 4KB 数据块(共 4MB)。每个 inode 有 8 个直接块 + 1 个单间接块,单文件最大 3MB;每次 `create/write/truncate/delete/rename/mkdir` 写穿 inode/位图,结构性变更走日志,`fsync(118)/sync(36)` 触发全量刷新。磁盘首次使用时自动格式化;交换区从 LBA 8192 之后开始,不会与 MuFS 重叠。
 - 首次运行会分配 257 页连续内存做模块副本;256MB 内存下正常。
 
 ### 真实 glibc 动态链接(Debian 12 i386)

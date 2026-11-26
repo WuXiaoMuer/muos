@@ -35,9 +35,9 @@ def main():
             "-initrd", ",".join(FILES),
             "-m", "256M", "-nic", "user,model=rtl8139",
             "-display", "none", "-serial", f"file:{log}",
-            "-qmp", "tcp:127.0.0.1:4493,server,nowait",
+            "-qmp", "tcp:127.0.0.1:4483,server,nowait",
             "-no-reboot", "-no-shutdown"]
-    sh = Shell(args, log, 4493)
+    sh = Shell(args, log, 4483)
     try:
         sh.start()
         sh.run("mods")

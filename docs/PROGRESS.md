@@ -17,12 +17,13 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 
 | 指标 | 当前值 | 统计口径 |
 |---|---|---|
-| 源码行数 | **28,407 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
+| 源码行数 | **28,767 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
 | 内核 C 源 | **43 个 `.c`** | `src/*.c` |
 | 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **12 套** | `tools/test_*.py`(ata/audio/busybox/e1000/fs\_read/glibc/realso/smp/uefi/usb/virtio/wm),另加 `verify_release.py` |
+| 自动化测试脚本 | **13 套** | `tools/test_*.py`(ata/audio/busybox/e1000/fs\_read/glibc/realso/sdk/smp/uefi/usb/virtio/wm),另加 `verify_release.py` |
+| 独立 SDK | `sdk/`:muos.h + start.s + linker.ld + hello 示例 + build.ps1 | `tools/test_sdk.py` PASS |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
 > 代码行数不含 `build/` 产物与第三方测试物料(`build/glibc/files/*`、`build/alpine/files/*`)。
@@ -34,16 +35,17 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 子系统 | 现状 | 验证方式 |
 |---|---|---|
 | 引导 | Multiboot1、El Torito + VBE 线性帧缓冲、**UEFI IA32**(GOP/RSDP/内存图 → Multiboot info → 跳 0x100000) | `verify_release.py`、`test_uefi.py` |
-| 内存 | higher-half 内核、全 RAM 恒等映射、物理位图分配器、内核堆(1MB→16MB)、每进程页目录、按需缺页、页级 COW、交换区 | 90 项自检含 >4MB 帧、堆、交换压力 |
+| 内存 | higher-half 内核、全 RAM 恒等映射、**物理 RAM 上限 3GB**(-m 2G/3G 实测)、物理位图分配器、内核堆(1MB→16MB)、每进程页目录、按需缺页、页级 COW、交换区 | 90 项自检含 >4MB 帧、堆、交换压力;`-m 2G/3G` 启动 + 自检 |
 | 进程/调度 | 8 槽进程/线程、100Hz PIC 抢占、fork/vfork/clone(含 CLONE_VM/FILES/SIGHAND/THREAD/SETTLS)、阻塞 poll/read/accept/wait、信号投递与 sigreturn trampoline | 内嵌测试 + busybox 管道/shell |
 | ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、168 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
-| ELF/动态链接 | ET_EXEC/ET_DYN(PIE)、PT\_INTERP、SysV + GNU hash、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`、静态 TLS 变体 II、`.gnu.version` | `run pie/dyn/tls`、`test_realso.py`、**`test_glibc.py`** |
-| 文件系统 | MuFS(RAM + 写盘 + 写前日志 + 交换区)、FAT32 读写(8.3/VFAT/双 FAT 写穿)、ext2 读写(位图/间接块/目录项)、`/dev` `/proc` `/etc` `/bin` 虚拟层 | `test_ata.py`、`test_fs_read.py` |
+| ELF/动态链接 | ET_EXEC/ET_DYN(PIE)、PT\_INTERP、SysV + GNU hash、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`、静态 TLS 变体 II、`.gnu.version` | `run pie/dyn/tls`、`test_realso.py`、`test_glibc.py` |
+| 文件系统 | **MuFS v3**(4KB 块分配/块位图/8 直接块+单间接块/元数据日志,64 文件、32 目录、单文件 3MB)、FAT32 读写、ext2 读写、`/dev` `/proc` `/etc` `/bin` 虚拟层 | `test_ata.py`(小文件 + 1MB 文件 + 40 文件跨重启)、`test_fs_read.py` |
 | 网络 | RTL8139 / E1000 / virtio-net 三驱动 + IRQ 模式、ARP/IPv4/ICMP/UDP/DHCP、TCP(SACK/TS/WS/快速重传/CUBIC/persist)、socket ABI、AF\_UNIX socketpair | `test_e1000.py`、`test_virtio.py`、`run net/tcp` |
 | 音频 | AC'97 48kHz、32 描述符环、tick 检测 DCH 重挂 | `test_audio.py` |
 | SMP | ACPI MADT/RSDT/XSDT、LAPIC/IOAPIC、INIT-SIPI-SIPI 起 AP、心跳 | `test_smp.py`(`-smp 2`) |
 | USB | UHCI + HID boot 键盘(控制传输 + interrupt-IN + 报告解析) | `test_usb.py` |
 | 图形 | VBE 帧缓冲 + 8×8 字模文本网格 + 3x 字号、像素窗口管理器(合成器/窗口/滚动条/列表/菜单/输入框) | `screendump.py`、`test_wm.py` |
+| 工具链/SDK | `sdk/` 独立开发包(int 0x80 封装、NASM 入口、链接脚本、build.ps1),产物为 ET_EXEC,可直接 `execmod`/`exec` | `test_sdk.py` |
 | 安全 | SMEP(可用时)、弱 ASLR、`PROT_NONE` 真实不可访问页、文件 owner/mode 检查 | 90 项自检 + `run perm` |
 
 ---
@@ -84,6 +86,29 @@ RESULT: PASS
 
 ---
 
+## 4A. 大内存与文件系统(同日追加)
+
+### 4A.1 现代大内存
+
+- 物理 RAM 上限从 1GB 提升到 **3GB**(`MM_MAX_RAM_MB=3072`),`-m 2G` 串口实测 `[mem] total=2097024 KB`,留出 8MB 给固件/内核结构;`-m 3G` 实测 `total=3145600 KB`,均 90 项自检通过。
+- higher-half 别名从「全部 1GB」改为只别名物理前 16MB(内核镜像+BSS),否则 1GB 以上机器的 `0xC0000000–0xFFFFFFFF` 全被占用,内核堆找不到 16MB 空闲窗口(`kheap unavailable`)。
+- 用户沙箱默认从 8MB 提高到 **64MB**(`-SandboxMB` 仍可配),glibc/musl 动态链接回归全部通过。
+
+### 4A.2 MuFS v3
+
+| 项目 | v2 | v3 |
+|---|---|---|
+| 文件槽 | 16 | **64** |
+| 目录槽 | 16 | **32** |
+| 单文件上限 | 64KB | **3MB** |
+| 存储 | 16×64KB 固定槽 | **4KB 块 + 块位图 + 8 直接块 + 单间接块** |
+| 元数据 | 3KB 表 + 日志 | inode/目录表 + 位图 + 日志(块 6–11) |
+| 交换区 | LBA 4096 起 | LBA 8192 起(不再与 MuFS 重叠) |
+
+验证:`test_ata.py` 在 16MB 磁盘上两次启动,校验 `persist.txt`、**1MB big.bin(走单间接块)**、40 个 manyXX 小文件、裸扇区标记与 600 页 swap stress,全部 PASS;`test_fs_read.py`(FAT32/ext2)、`test_realso.py`、`test_glibc.py`、`verify_release.py` 同步回归 PASS。
+
+---
+
 ## 5. 与「Linux 级别」的距离(估算,按三层)
 
 | 层次 | 完成度(估计) | 说明 |
@@ -103,7 +128,7 @@ RESULT: PASS
 3. `statx/stat64` 的结构字段按核心字段填充,时间精度、`st_blocks` 等仍是最小实现。
 4. 用户窗口固定基址 + 弱 ASLR;无 guard page、无 KASLR。
 5. SMP 只到「启动 AP + 心跳」:AP 不参与调度,外设仍在 PIC;BSP 单核 100Hz 轮转。
-6. MuFS 仍是 16×64KB 整槽布局,无块分配位图;ext2 写路径为直接块 + 单/双级间接。
+6. MuFS 是固定 4MB 区域、64 文件槽/32 目录槽(单文件 3MB,8 直接块 + 单间接块);没有双/三级间接、没有碎片整理;ext2 写路径为直接块 + 单/双级间接,写缓冲仍受 8MB 上限约束。
 7. USB 只做了 UHCI + HID boot 键盘;无 USB 存储/热插拔。
 8. 无页缓存,文件读写走「整文件回写」路径,大文件与大并发 IO 性能有限。
 

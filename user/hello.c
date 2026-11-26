@@ -426,6 +426,71 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    /* 1MB file (>8 direct blocks, exercises the single-indirect path) plus
+     * 40 small files, then a boot-time readback check. */
+    if (argc > 1 && (arg_is(argv[1], "fsbig") || arg_is(argv[1], "fsbigread"))) {
+        static unsigned char big[65536];
+        const int CHUNK = 65536;
+        const int CHUNKS = 16;                 /* 1MB total */
+        int boot2 = arg_is(argv[1], "fsbigread");
+        int ok = 1;
+
+        if (!boot2) {
+            int fd = muos_open("big.bin",
+                               MUOS_O_CREAT | MUOS_O_TRUNC | MUOS_O_WRONLY);
+            muos_puts("fsbig: open="); muos_putdec(fd); muos_puts("\n");
+            ok = ok && fd >= 0;
+            for (int c = 0; fd >= 0 && c < CHUNKS; c++) {
+                for (int i = 0; i < CHUNK; i++)
+                    big[i] = (unsigned char)((c * 31 + i * 7) & 0xFF);
+                int n = muos_write(fd, (const char*)big, CHUNK);
+                if (n != CHUNK) ok = 0;
+            }
+            if (fd >= 0) { muos_fsync(fd); muos_close(fd); }
+
+            for (int f = 0; f < 40; f++) {
+                char name[16] = "manyXX";
+                name[4] = (char)('0' + f / 10);
+                name[5] = (char)('0' + f % 10);
+                int m = muos_open(name, MUOS_O_CREAT | MUOS_O_TRUNC | MUOS_O_WRONLY);
+                if (m < 0) { ok = 0; continue; }
+                if (muos_write(m, "many-ok", 7) != 7) ok = 0;
+                muos_close(m);
+            }
+            muos_puts(ok ? "FS-BIG-WRITE-OK\n" : "FS-BIG-WRITE-BAD\n");
+        }
+
+        int fd = muos_open("big.bin", 0);
+        muos_puts("fsbig: reopen="); muos_putdec(fd); muos_puts("\n");
+        ok = ok && fd >= 0;
+        if (fd >= 0) {
+            for (int c = 0; c < CHUNKS; c++) {
+                int n = muos_read(fd, (char*)big, CHUNK);
+                if (n != CHUNK) { ok = 0; break; }
+                for (int i = 0; i < CHUNK; i++) {
+                    if (big[i] != (unsigned char)((c * 31 + i * 7) & 0xFF)) {
+                        ok = 0; break;
+                    }
+                }
+            }
+            muos_close(fd);
+        }
+        for (int f = 0; f < 40 && ok; f++) {
+            char name[16] = "manyXX";
+            name[4] = (char)('0' + f / 10);
+            name[5] = (char)('0' + f % 10);
+            int m = muos_open(name, 0);
+            if (m < 0) { ok = 0; break; }
+            char rb[8];
+            int n = muos_read(m, rb, 7);
+            muos_close(m);
+            if (n != 7) { ok = 0; break; }
+            for (int i = 0; i < 7; i++) if (rb[i] != "many-ok"[i]) { ok = 0; break; }
+        }
+        muos_puts(ok ? "FS-BIG-OK\n" : "FS-BIG-BAD\n");
+        return 0;
+    }
+
     if (argc > 1 && arg_is(argv[1], "ata")) {
         /* Raw ATA sectors through /dev/hda: write a marker through the
          * block device, read it back, then verify after a reboot. */
@@ -436,13 +501,14 @@ int main(int argc, char** argv) {
         if (fd >= 0) {
             const char msg[] = "PERSIST-DATA";
             int len = (int)sizeof(msg) - 1;
-            muos_lseek(fd, 4096, 0);
+            /* 8MB: between the 4MB MuFS region and the swap area. */
+            muos_lseek(fd, 8 * 1024 * 1024, 0);
             int n = muos_write(fd, msg, len);
             muos_puts("ata: write="); muos_putdec(n); muos_puts("\n");
             ok = ok && n == len;
 
             char rb[16];
-            muos_lseek(fd, 4096, 0);
+            muos_lseek(fd, 8 * 1024 * 1024, 0);
             int rn = muos_read(fd, rb, len);
             int same = (rn == len) ? 1 : 0;
             for (int i = 0; same && i < len; i++) if (rb[i] != msg[i]) same = 0;
@@ -465,7 +531,7 @@ int main(int argc, char** argv) {
         if (fd >= 0) {
             const char want[] = "PERSIST-DATA";
             int len = (int)sizeof(want) - 1;
-            muos_lseek(fd, 4096, 0);
+            muos_lseek(fd, 8 * 1024 * 1024, 0);
             int n = muos_read(fd, buf, len);
             muos_puts("ata: read="); muos_putdec(n); muos_puts("\n");
             ok = ok && n == len;
@@ -977,9 +1043,9 @@ int main(int argc, char** argv) {
         int ro_w = ro >= 0 ? muos_write(ro, "XX", 2) : 0;
         if (ro >= 0) muos_close(ro);
 
-        /* RAM FS capacity is 64KB per file: a 70KB write must report the
+        /* MuFS v3 capacity is 3MB per file: a 3MB+4KB write must report the
          * actual (short) byte count instead of silently claiming success. */
-        static unsigned char big_write[71680];
+        static unsigned char big_write[3 * 1024 * 1024 + 4096];
         for (unsigned i = 0; i < sizeof(big_write); i++)
             big_write[i] = (unsigned char)(i & 0xFF);
         int bfd = muos_open("trunc.txt",
@@ -991,7 +1057,8 @@ int main(int argc, char** argv) {
             unsigned word[MUOS_STAT64_SIZE / 4];
         } tst;
         int trc = muos_fstatat64(MUOS_AT_FDCWD, "trunc.txt", tst.raw, 0);
-        int trunc_ok = (bw == 65536 && trc == 0 && tst.word[11] == 65536);
+        int trunc_ok = (bw == 3 * 1024 * 1024 && trc == 0 &&
+                        tst.word[11] == 3 * 1024 * 1024);
 
         ok = ok && appended && toggled && ro_w == -9 && trunc_ok;
         muos_puts("append: write="); muos_putdec(w1);

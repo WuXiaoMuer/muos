@@ -9,9 +9,11 @@
 /* External symbol defined in linker script */
 extern uint32_t _kernel_end;
 
-/* 32-bit kernel: ignore RAM above this cap (262144 pages keeps the
- * bitmap and page-table set finite and every count in uint32 range) */
-#define MM_MAX_RAM_MB 1024
+/* 32-bit kernel: use RAM below the 3GB line. The higher-half alias at
+ * 0xC0000000.. requires kernel virtual space, so physical RAM must stay
+ * below 0xC0000000; the frame bitmap and page tables stay a few hundred
+ * KB. QEMU pc machines top out around 3GB for a 32-bit guest anyway. */
+#define MM_MAX_RAM_MB 3072
 
 /* Physical frame bitmap. It lives in kernel BSS instead of after
  * _kernel_end: QEMU places Multiboot -initrd modules right after the
@@ -211,9 +213,11 @@ void mm_init(const multiboot_info_t* mb, uint32_t kernel_end) {
 
     /* Higher-half alias: 0xC0000000 + phys maps to the same physical
      * pages, so kernel code/data linked at 0xC0100000+ stays reachable
-     * after switching to this page directory. RAM is capped at 1GB,
-     * which is exactly 256 PDEs (768..1023). */
-    for (uint32_t pde = 0; pde < 256; pde++) {
+     * after switching to this page directory. Only the first 16MB of
+     * physical memory needs an alias (kernel image + BSS); leaving the
+     * rest of the high window unmapped lets the kernel heap pick a free
+     * 16MB window even when the machine has 1GB or more of RAM. */
+    for (uint32_t pde = 0; pde < 4; pde++) {
         if (!(page_directory[pde] & PDE_PRESENT)) continue;
         page_directory[KERNEL_VBASE >> 22 | pde] = page_directory[pde];
     }

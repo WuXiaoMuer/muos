@@ -20,10 +20,12 @@
 - 验证用例:`run`(内嵌 ELF)、`run pie`(ET_DYN/PIE)、`run dyn`(PT_INTERP + 共享库 libmu.so)、`run tls`(静态 TLS:initial-exec + global-dynamic)、`run net`(RTL8139/E1000 + ICMP/UDP socket ABI;`tools/test_e1000.py` 用 `model=e1000` 复测)、`run tcp`(双连接回显 + 真实 getsockname/getpeername + listen/accept 自连接)、`part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write`(MBR/GPT FAT32 与 ext2 读写)、`run vfs`(/fat、/ext2 挂载的 open/read/write/stat/getdents64,`tools/test_fs_read.py`)、`exec hello.elf`、`run fork/pipefork/execbin/sched`、`run sig`(信号)、`run thread`(CLONE_VM 线程)、`run blkpoll`(阻塞 poll)、`run at/mmapfile/poll/extra/p1`、`run ata` + `run ataread`(两次启动验证磁盘持久化)。ISO 路径额外用 QMP `screendump` 验证 VBE 文本渲染。
 - 进程模型:每进程页目录 + **按需分页用户窗口**(首次访问分配零页,无预分配物理块)、Ring3 抢占式轮转调度、`clone` 线程(共享地址空间/fd 表)、信号投递(pending/blocked、handler + sigreturn trampoline、默认动作)、阻塞 `wait4/waitid/poll/read`。
 - 内核为 **higher-half**(链接 0xC0100000,物理装载 0x100000,引导期自举页表 + 全 RAM 0xC0000000 别名)。
-- 持久化:ATA 块设备 `/dev/hda` + **MuFS**(超级块/元数据表/64KB 数据槽,写穿 + 开机挂载),`tools/test_ata.py` 两次启动验证文件与裸扇区数据都保留。
-- 仍有限制:动态链接器是自研 `ld-mu.so`(SysV/GNU hash、COPY、IRELATIVE、静态 TLS 与 `.gnu.version` 已支持),并已用真实 musl loader + libc.so 端到端验证动态 BusyBox;真实 glibc 尚未验证;网络支持 RTL8139 与 Intel E1000(先试 RTL,再试 8086:100E;E1000 为 MMIO BAR0 + 16/8 项描述符环)+ ARP/ICMP/UDP/DHCP + TCP(8 段发送队列/RTO 退避/慢开始 + 整数 CUBIC 拥塞避免、接收端 4 段乱序队列、对端窗口与 WS 缩放、3 次重复 ACK 快速重传、SACK 记分板(重传跳过已收段)与时间戳选项(TSval/TSecr)、零窗口 persist 探测、阻塞 accept);FAT32/ext2 已以 `/fat`、`/ext2` 挂载进 VFS(open/read/write/stat/getdents/unlink/rename/mkdir/rmdir,文件与目录可改名,O_CREAT/O_TRUNC),写路径为整文件回写(暂存缓冲按需从内核堆分配,8MB 上限);ext2 支持创建/覆盖/删除文件与目录(位图分配、目录项插入与合并,读单/双/三级间接,写直接+单/双级间接);MuFS 有元数据写前日志但无块分配位图/碎片整理;页面可换出到 MuFS 盘尾部(有单页与 600 页压力自检,但无 swapon 控制、无换出优先级,也未在真实低空闲内存下压测调度换出);UEFI(edk2 IA32)引导、USB HID 键盘、音频(AC'97 PCM 播放)与 SMP(LAPIC + ACPI MADT + INIT-SIPI-SIPI 启动 AP)均已实现;USB 存储未实现;帧缓冲仅在 ISO 引导路径可用(`-kernel` 仍是 VGA 文本模式),`pixel` 是像素窗口管理器。
+- 持久化:ATA 块设备 `/dev/hda` + **MuFS v3**(4KB 块分配 + 块位图 + 8 直接块/单间接块 + 元数据日志,4MB 区域支持 64 文件/32 目录、单文件 3MB,写穿 + 开机挂载),`tools/test_ata.py` 两次启动验证小文件、1MB 文件 + 40 个小文件与裸扇区数据都保留。
+- 仍有限制:动态链接器是自研 `ld-mu.so`(SysV/GNU hash、COPY、IRELATIVE、静态 TLS 与 `.gnu.version` 已支持),并已用真实 musl loader + libc.so 与**真实 glibc 2.36** 端到端验证;网络支持 RTL8139 与 Intel E1000(先试 RTL,再试 8086:100E;E1000 为 MMIO BAR0 + 16/8 项描述符环)+ ARP/ICMP/UDP/DHCP + TCP(8 段发送队列/RTO 退避/慢开始 + 整数 CUBIC 拥塞避免、接收端 4 段乱序队列、对端窗口与 WS 缩放、3 次重复 ACK 快速重传、SACK 记分板(重传跳过已收段)与时间戳选项(TSval/TSecr)、零窗口 persist 探测、阻塞 accept);FAT32/ext2 已以 `/fat`、`/ext2` 挂载进 VFS(open/read/write/stat/getdents/unlink/rename/mkdir/rmdir,文件与目录可改名,O_CREAT/O_TRUNC),写路径为整文件回写(暂存缓冲按需从内核堆分配,8MB 上限);ext2 支持创建/覆盖/删除文件与目录(位图分配、目录项插入与合并,读单/双/三级间接,写直接+单/双级间接);MuFS 已升级为块分配 + 位图 + 单间接块,但暂无双/三级间接、无碎片整理;页面可换出到 MuFS 盘尾部(有单页与 600 页压力自检,但无 swapon 控制、无换出优先级,也未在真实低空闲内存下压测调度换出);UEFI(edk2 IA32)引导、USB HID 键盘、音频(AC'97 PCM 播放)与 SMP(LAPIC + ACPI MADT + INIT-SIPI-SIPI 启动 AP)均已实现;USB 存储未实现;帧缓冲仅在 ISO 引导路径可用(`-kernel` 仍是 VGA 文本模式),`pixel` 是像素窗口管理器。
 
 ## 后续计划(建议顺序)
+
+- [x] 最小 SDK:`sdk/include/muos.h`(int 0x80 封装)+ `sdk/start.s` + `sdk/linker.ld` + `sdk/examples/hello.c`,`sdk/build.ps1` 用同一 i686-elf 工具链产出 ET_EXEC;`tools/test_sdk.py` 以 `-initrd` 模块运行并校验 `SDK-HELLO-OK`/argv/退出码
 
 ### P1 收尾 ABI 小缺口(低风险,继续按真实二进制驱动)
 - [x] 目录 `rename/renameat`(源为目录时整棵子树改名,拒绝移入自身)
@@ -37,10 +39,10 @@
 
 ### P2 进程模型升级(结构性)
 - [x] 每进程页目录 + 按需分页用户窗口(CR3 切换);**fork 页级 COW**(物理帧引用计数,父/子页表只读,写故障复制单页并重载 CR3),exec 前释放全部用户页再重新缺页装入
-- [x] 可配置沙箱:`build.ps1 -SandboxMB`(默认 8,>=8 且 4MB 倍数),`USER_SIZE` 由宏派生,窗口边界按沙箱尺寸取整(仅虚拟地址,物理页按需分配)
+- [x] 可配置沙箱:`build.ps1 -SandboxMB`(默认 64,>=8 且 4MB 倍数),`USER_SIZE` 由宏派生,窗口边界按沙箱尺寸取整(仅虚拟地址,物理页按需分配)
 - [x] 按需分页(用户页首次访问由缺页处理分配零页;页目录初始只映射 trampoline)
 - [x] 页面换出/swap:MuFS 盘(无分区表且无 FAT/ext2)尾部约一半空间作为交换区(上限 32MB),空闲页低于 128 时调度节拍换出未共享用户页(PTE 存槽号,COW 共享页不换出),缺页从槽读回并释放槽;`swaptest` 验证单页闭环,`swapstress` 在 3 个临时地址空间各换出/读回 200 页(共 600 页)并逐字节校验
-- [x] higher-half 内核:链接 0xC0100000,`AT()` 指定物理装载 0x100000;boot.s 自举页目录(identity 0..8MB + 0xC0000000),mm_init 把全部 RAM 再别名到 0xC0000000(上限 1GB = 256 个 PDE)
+- [x] higher-half 内核:链接 0xC0100000,`AT()` 指定物理装载 0x100000;boot.s 自举页目录(identity 0..8MB + 0xC0000000),mm_init 全量 identity 映射物理 RAM(上限 3GB)并只把前 16MB 别名到 0xC0000000,高窗口其余部分留给内核堆;`-m 2G`/`-m 3G` 实测启动 + 90 项自检通过
 - [x] 抢占调度:Ring3 进程 100Hz 轮转,`waitpid` 阻塞让出 CPU(内核 shell 不参与调度)
 - [x] `clone` 线程(`CLONE_VM/CLONE_FS/CLONE_FILES/CLONE_THREAD/CLONE_SETTLS`)、每线程内核栈与 TLS
 - [x] 信号投递:pending/blocked 掩码、`signal/sigaction/rt_sigaction/sigprocmask`、handler + sigreturn trampoline(或 libc restorer)、默认终止动作(SIGKILL/SIGTERM 等)、`alarm`
@@ -59,7 +61,7 @@
 
 ### P4 平台外设
 - [x] ATA PIO(primary master,28-bit LBA)块设备 `/dev/hda`,读/写/部分扇区 RMW;`tools/test_ata.py` 两次启动验证持久化
-- [x] 持久化文件系统 MuFS:扇区 0 超级块、扇区 2–8 文件/目录元数据表、扇区 16 起 16×64KB 数据槽;每次变更写穿(元数据表 + 涉及扇区),`fsync/sync` 全量刷新,开机 `fs_persist_mount` 挂载或首次格式化;`run fsata` → 重启 `run fsread` 验证
+- [x] 持久化文件系统 MuFS v3:块 0 超级块、块 1 块位图、块 2–4 inode 表(64×144B)、块 5 目录表、块 6–11 元数据日志、块 12 起 4KB 数据块;每 inode 8 直接块 + 1 单间接块(单文件 3MB),64 文件/32 目录;数据写穿、结构性变更走日志,`fsync/sync` 全量刷新,开机挂载或首次格式化;`run fsata`/`run fsbig` → 重启 `run fsread`/`run fsbigread` 验证(含 1MB 文件与 40 个小文件)
 - [x] 网络:PCI 枚举 + RTL8139(轮询 ISR,32K RX 环)+ Intel E1000(82540EM,BAR0 128KB uncached MMIO、16 项 RX / 8 项 TX 描述符环、EEPROM MAC、轮询 DD)回退链 + ARP/IPv4/ICMP echo/UDP + DHCP 客户端;`run net` 实测 ping 网关与 DNS 查询成功,`tools/test_e1000.py` 在 `model=e1000` 下验证 `NET-OK`/`TCP-OK`/`BACC-OK`
 - [x] 分区与真实文件系统:MBR 4 项 + GPT(保护性 MBR → LBA1 头/LBA2 表项,Basic Data GUID);FAT32 读取(8.3/VFAT 长名/簇链/子目录)与**写入**(创建/覆盖 8.3 文件、簇分配与释放、双 FAT 写穿);ext2 读取(超级块/组描述符/直接块 + 单/双/三级间接)与**写入**(块/inode 位图分配、目录项插入/分裂/合并、覆盖前释放旧块、删除文件并回收块与 inode、空闲计数更新);有分区表时 MuFS 拒绝格式化;`part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write` + `tools/test_fs_read.py`(MBR/GPT FAT32 + ext2 镜像含 300KB 双间接文件 + 二次启动写入持久化)实测通过
 - [x] MuFS 元数据写前日志:提交前把 meta/dir 副本写到扇区 10–15 并置扇区 9 头魔数,真实表写完后清除;挂载时发现有效头即重放。槽位引用计数归零后回收(空间回收已随 unlink 生效)
@@ -145,7 +147,7 @@
 - [x] `/proc/loadavg`、`/proc/stat`、`/proc/self/maps`(maps 由地址空间 VMA 表生成,随 mmap/mprotect/munmap/mremap 更新)
 - [x] `vmstat/top` 所需的 CPU 统计字段(`/proc/stat` 全量,`top -b -n 1` 通过);内存统计已有 `/proc/meminfo`
 - [x] errno 起步对齐(EBADF/EFAULT/EINVAL/ENOENT/ENOTDIR/EISDIR/ENOMEM/ENOSYS 等);`uname` 已回报 MuOS/muos/i386
-- [x] `stat` 族返回 MuOS 假 identity:根目录 `S_IFDIR|0755`、文件 `S_IFREG|0644`、`st_dev=1`、块大小/块数按 64KB 文件计算
+- [x] `stat` 族返回 MuOS 假 identity:根目录 `S_IFDIR|0755`、文件 `S_IFREG|0644`、`st_dev=1`、块大小/块数按 MuFS 4KB 块计算
 - [x] errno 与 Linux 做一次全量审计(尤其 `statx` flags/mask 与 `sendfile` 边界):`statx(383)` 现在接收 flags/mask 并校验(未知位 EINVAL、空路径需 `AT_EMPTY_PATH`),`sendfile` 校验 in_fd 类型/同 fd/负偏移并对 count 做 Linux 上限截断;`run abi` 增加 `statx=-22/-22/-2/0/2047 sendfile=0/-22/1` 断言
 - [x] RTC 读取(CMOS,桌面任务栏时钟);`time(13)`/`gettimeofday(78)`/`clock_gettime(265/403)` 返回真实 UTC epoch
 - [x] RTC → epoch 换算(CMOS 年月日 + 世纪寄存器 + 闰年 civil-days 算法),RAM FS 记录 atime/mtime/ctime,`date/ls -l/stat/touch` 显示真实时间
@@ -167,7 +169,7 @@
 
 ## 附:近期工程债(不阻塞主线)
 
-- [x] fs 截断告警:`fs_write_at` 按 `FS_MAX_SIZE`(64KB)截断并返回实际写入量,`write(2)` 原样返回该短计数(不谎报全量成功);`run append` 用 70KB 写入验证返回 65536 且 `stat` 大小同步为 65536
+- [x] fs 短写告警:`fs_write_at` 按 `FS_MAX_SIZE`(3MB)截断并返回实际写入量,`write(2)` 原样返回该短计数(不谎报全量成功);`run append` 用 3MB+4KB 写入验证返回 3145728 且 `stat` 大小同步
 - [x] 内核堆 Grow:1MB 起步,耗尽时按 256KB 追加映射新页(独立虚拟窗口,跳过 RAM 别名/MMIO),16MB 上限;大块分配自检通过
 - [x] higher-half 内核(0xC0000000),用户窗口 PDE 私有、其余 PDE 共享内核 identity + high 映射
 - [x] 网卡(RTL8139 + Intel E1000 + virtio-net)+ IPv4 socket ABI(ARP/ICMP/UDP)+ DHCP + 最小 TCP(SOCK_STREAM);[x] VBE 线性帧缓冲(ISO 路径);[x] IRQ 驱动方式(PCI interrupt line → PIC,handler 只置位+屏蔽,下一 tick 收包后解屏蔽;无中断线时回退轮询);MuFS 仍是整槽布局,无块分配位图/碎片整理

@@ -83,7 +83,7 @@ serial → vga → GDT → IDT(256 项)→ PIC(重映射+全屏蔽)
 ### 4.1 mmap 解析
 
 - `include/multiboot.h`:完整的 `multiboot_info_t`。**mmap_length 在偏移 44、mmap_addr 在偏移 48,中间隔着 syms[4]**——截断定义会读错位。
-- Pass 1:遍历 mmap 条目(`p += entry->size + 4`),type==1 的区域取最高 end,clamp 到 `MM_MAX_RAM_MB`(1GB,32 位上限防护),得到 `ram_top`。
+- Pass 1:遍历 mmap 条目(`p += entry->size + 4`),type==1 的区域取最高 end,clamp 到 `MM_MAX_RAM_MB`(3GB;物理 RAM 必须留在 0xC0000000 以下,给 higher-half 留出虚拟空间),得到 `ram_top`。
 - 无 mmap(例如 BIOS 不支持 E820)→ 回退 `mem_upper + 1MB`;boot_cd.s 在 E820 失败时会把 mem_upper 填成 32MB,因此仍能启动。
 - >4GB 条目:base 在 ram_cap 之外直接不计,跨越部分截断。
 
@@ -105,7 +105,7 @@ mm_init 末尾:for pfn in [0, total_pages):
 - **自举为什么可行**:mm_init 在 boot.s 已打开自举分页之后运行;自举页表 identity 映射 0..8MB,而 first-fit 从内核镜像之后(≈1.4MB)升序发帧,页目录 + 全部页表都在 8MB 内,写完再切到新页目录(它把全 RAM identity + 0xC0000000 映射)。
 - 这消除了旧版"分配器发放 4MB 以上帧但分页只映射前 4MB"的失配——任何越线访问立刻 Page Fault(当年任务栈交接崩溃的真实根因,详见 §六)。
 - `mm_map_page` 返回 `bool_t`(拒绝重复映射/分配失败),`mm_virt_to_phys`/`mm_unmap_page` 是未来用户态的基础原语。
-- **higher-half 别名**:映射完 identity 后,把 PDE[0..255] 原样复制到 PDE[768..1023](`0xC0000000 + phys` 指向同一物理页)。内核镜像链接在 0xC0100000,物理装载在 0x100000;boot.s 用自举页目录(identity 0..8MB + PDE[768] -> 物理 0..4MB)完成这段切换。RAM 上限 1GB 正好用满 256 个别名 PDE。
+- **higher-half 别名**:映射完 identity 后,只把 PDE[0..3](物理前 16MB,内核镜像 + BSS)复制到 PDE[768..771](`0xC0000000 + phys` 指向同一物理页);高窗口其余部分保持未映射,`kheap_va_base()` 才能在 1GB 以上内存的机器上找到空闲的 16MB 堆窗口。内核镜像链接在 0xC0100000,物理装载在 0x100000;boot.s 用自举页目录(identity 0..8MB + PDE[768] -> 物理 0..4MB)完成这段切换。RAM 上限 3GB,所有帧仍通过低 identity 映射直接访问。
 - 物理内存仍可通过 identity 地址直接访问(页表、内核堆、trampoline 页等内核结构都返回物理地址)。**用户页是例外**:它们只存在于进程私有页目录中,内核不再用恒等地址访问,而是 `mm_user_translate(pd, va)` 取物理地址(详见 §7.1)。
 
 ### 4.4 内核堆(kheap.c)
@@ -117,7 +117,7 @@ mm_init 末尾:for pfn in [0, total_pages):
 
 ### 4.5 页面换出(swap.c)
 
-- 交换区:仅在 ATA 存在且无分区表、无 FAT32/ext2 卷(MuFS 盘)时启用;从 LBA 4096 之后取磁盘剩余空间的一半(上限 32MB)作为交换区,一页(4KB = 8 扇区)一个槽,槽位位图在 RAM 中,重启即清空。
+- 交换区:仅在 ATA 存在且无分区表、无 FAT32/ext2 卷(MuFS 盘)时启用;MuFS v3 占用前 4MB(LBA 0–8191),交换区从 LBA 8192 之后取磁盘剩余空间的一半(上限 32MB),一页(4KB = 8 扇区)一个槽,槽位位图在 RAM 中,重启即清空。
 - 换出:`mm_user_swap_out(pd, va)` 只接受 present 且帧引用 ≤1 的页;`swap_alloc_and_write` 先把 4KB 写到 ATA 槽,再把 PTE 改成非 present 的 `(slot << 12) | 0x2`,随后 `page_unref` 归还帧。
 - 缺页:`mm_user_fault` 识别“非 present + bit1”的交换 PTE(bit1 同时是 PTE_WRITABLE,必须先看 present 位),分配新帧、从槽读回、释放槽并恢复 present|RW。
 - 自动化:IRQ0 每 10 tick 检查 `mm_get_free_pages() < 128`,由 `proc_swap_out_one` 轮转扫描 8 个进程的用户窗口,最多换出 8 页;COW 共享页、zombie/free 进程跳过。
@@ -170,7 +170,7 @@ mm_init 末尾:for pfn in [0, total_pages):
 
 ```
 USER_BASE  = 0x08048000 (经典 Linux i386 ET_EXEC 地址)
-USER_SIZE  = 8MB,末端 64KB 留给用户栈,最后一页是只读 sigreturn trampoline
+USER_SIZE  = 64MB(构建期 -SandboxMB 可配),末端 64KB 留给用户栈,最后一页是只读 sigreturn trampoline
 USER_SIGTRAMP = 0x08847000
 ```
 
@@ -209,7 +209,7 @@ USER_SIGTRAMP = 0x08847000
 - 虚拟文件:`/dev/null` 读 EOF/写丢弃,`/dev/zero` 读零/写丢弃,`/dev/urandom` 读内核 xorshift32 随机字节(写丢弃),`/dev/console` 接键盘与 VGA+串口;`/proc/{meminfo,uptime,version,cpuinfo,mounts}`、`/proc/<pid>/{stat,status,comm,cmdline}` 与 `/etc/mtab` 在 `open` 时由内核生成快照存入 fd,`/proc/meminfo` 取 mm 页统计,`uptime` 取 PIT 100Hz;`/proc/<pid>/stat` 输出 Linux 的 52 字段(尾部保留空格),BusyBox `ps` 可解析。`/proc/stat` 输出 `cpu`/`cpu0` 十个时间字段(由 PIT tick 近似切分 user/system/idle)、`intr`、`ctxt`、`btime`、`processes`、`procs_running/blocked` 与 `softirq`,`top -b -n 1` 可显示 CPU 利用率。
 - `getdents/getdents64` 按目录 fd 的绝对路径枚举 `.`、`..`、RAM FS 文件以及 `dev/proc/etc` 虚拟子目录,分别按 i386 `linux_dirent`(10 字节头)与 `linux_dirent64`(19 字节头)打包;`d_off` 写下一项序号,缓冲区不足时保留偏移。
 - `stat` 族:`stat64` 写 96 字节 i386 布局,旧 `stat` 写 64 字节布局;目录 `S_IFDIR|0755`/nlink 2,文件 `S_IFREG|0644`,设备 `S_IFCHR|0666`,`/proc` 快照 `S_IFREG|0444`,`st_dev=1`;三类时间来自 RAM FS 的 atime/mtime/ctime。`statx(383)` 写 256 字节 `struct statx`(stx_mask=STATX_BASIC_STATS),并校验 flags(`AT_SYMLINK_NOFOLLOW/AT_NO_AUTOMOUNT/AT_EMPTY_PATH/AT_STATX_SYNC_TYPE`)与 mask(仅 `STATX_ALL` 内有效),未知位置 EINVAL;空路径只在 `AT_EMPTY_PATH` 下合法(否则 ENOENT),此时改为 stat dirfd。
-- `statfs/fstatfs(99/100)` 与 `statfs64/fstatfs64(268/269)` 按 16×64KB 容量与空闲槽位填充,`df`/`stat -f` 可用;`sysinfo(116)` 回报 uptime/内存/任务数。`/proc/mounts` 输出 `/dev/root / ext2` 等真实设备行,BusyBox `df` 会跳过 `rootfs` 伪设备。
+- `statfs/fstatfs(99/100)` 与 `statfs64/fstatfs64(268/269)` 按 MuFS v3 容量(64 文件槽 / 4MB 块区)与空闲块/槽位填充,`df`/`stat -f` 可用;`sysinfo(116)` 回报 uptime/内存/任务数。`/proc/mounts` 输出 `/dev/root / ext2` 等真实设备行,BusyBox `df` 会跳过 `rootfs` 伪设备。
 - `write/read` 按 fd 类型分发:`STDIN`/`DEV_CONSOLE` 读先阻塞等待(见下),无其他可运行进程时退回 `keyboard_getchar`(内部 `sti; hlt; cli`);`STDOUT/STDERR/DEV_CONSOLE` 写 VGA+串口,`FILE` 走 `fs_read_at/fs_write_at`(超出 64KB 槽容量时 `fs_write_at` 截断并返回实际字节数,`write(2)` 如实返回该短计数),`VFILE` 读内核快照、写返回 EACCES,`DEV_NULL/DEV_ZERO/DEV_URANDOM` 分别 EOF/零填充/随机填充与丢弃写入,`DEV_ATA` 走 `ata_read_bytes/ata_write_bytes`(按 fd 偏移,部分扇区读改写)。`FILE/EXT` 按打开模式校验:O_RDONLY 写、O_WRONLY 读返回 EBADF;`O_APPEND` 使每次写入从当前 EOF 开始(EXT 先取文件大小再整文件回写),`O_NONBLOCK` 让 console/pipe 的空读与满写立即返回 EAGAIN,`fcntl(F_GETFL/F_SETFL)` 读写/切换这两个标志;`F_GETFD/F_SETFD` 跟踪 FD_CLOEXEC。所有用户缓冲区先用 `user_ptr_ok` 校验。
 - `writev/readv` 按 iovec 顺序复用 `do_write/do_read`,部分成功时返回已处理字节数。musl 的 stdio 缓冲正是用 `writev` 刷出——这是 BusyBox `ls` 能打印的关键。
 - `sendfile(187)/sendfile64(239)` 从 in_fd(可选用户 offset 指针)读入内核缓冲并写 out_fd,更新偏移;in_fd 必须是普通文件(否则 EINVAL)、不能等于 out_fd,负偏移 EINVAL,count 按 Linux 上限 `0x7ffff000` 截断;BusyBox 的 fd 拷贝优先用它,失败再退回 read/write。
@@ -338,9 +338,9 @@ USER_SIGTRAMP = 0x08847000
 
 ## 八、Shell / FS / 桌面
 
-- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;41 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整 64KB 文件。
-- **fs.c**:16 文件槽 × 64KB + 16 目录槽;路径是相对 root 的多级字符串(如 `tmp/x`),`fs_mkdir/fs_rmdir/fs_dir_get/fs_parent_is_dir` 支持子目录、非空目录拒绝与直接子项枚举。文件槽位带 `refs` 与 `deleted` 标志:unlink 时若仍有 fd 打开则清空名字但保留数据,最后一个 `fs_unref` 才释放槽位;`fs_rename_dir` 整棵子树改名(先校验全部新名字长度、拒绝目标已存在/移入自身)。`fs_read_at/fs_write_at/fs_fd_truncate` 供系统调用层按偏移读写,`fs_rename` 可跨目录改名/覆盖(重名校验、父目录校验、内容保留)。
-- **MuFS 持久化(同一文件底部)**:磁盘布局 = 扇区 0 超级块(`MUFS` 魔数/版本/generation)、扇区 2–5 文件元数据表(16×88B)、扇区 6–8 目录元数据表(16×68B)、扇区 16 起 16 个 64KB 数据槽。`fs_persist_mount()` 在 `fs_init` 后调用:魔数/版本/槽参数匹配则读入命名空间与文件体,否则格式化为空;之后每个变更点(`create/write(_at)/truncate/delete/rename*/mkdir/rmdir/set_times/unref 释放`)调用 `persist_meta()` 并只写涉及的数据扇区(`persist_slot/persist_slot_range`)。`persist_meta()` 现在是写前日志提交:先把 meta/dir 副本写到扇区 10–12/13–15,再写扇区 9 的日志头(`MULJ` + generation),然后写真实元数据(扇区 2–4/6–8),最后清零日志头。`fs_persist_mount()` 在读取真实表之前先检查扇区 9:若日志头有效,就把副本重放回真实位置并清头,避免掉电时只写了一半的元数据。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部已用槽;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。槽位在最后一个 fd 关闭(`fs_unref`)且已删除时立即回收。
+- **shell.c**:128 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;41 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 RAM FS 中的 ELF,`mods`/`execmod <n> [args...]` 运行 Multiboot module。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整文件(上限 3MB)。
+- **fs.c**:64 文件槽 + 32 目录槽;文件数据不在结构体内,而是按页动态分配(`file_reserve` 倍增到 3MB 上限、`mm_alloc_pages` 连续页),`fs_fd_data` 返回该缓冲指针,空文件为 NULL;`fs_init`/删除/最后引用释放时归还页。路径是相对 root 的多级字符串(如 `tmp/x`),`fs_mkdir/fs_rmdir/fs_dir_get/fs_parent_is_dir` 支持子目录、非空目录拒绝与直接子项枚举。文件槽位带 `refs` 与 `deleted` 标志:unlink 时若仍有 fd 打开则清空名字但保留数据与块,最后一个 `fs_unref` 才释放槽位;`fs_rename_dir` 整棵子树改名(先校验全部新名字长度、拒绝目标已存在/移入自身)。`fs_read_at/fs_write_at/fs_fd_truncate/fs_truncate` 供系统调用层按偏移读写,`fs_rename` 可跨目录改名/覆盖(重名校验、父目录校验、内容保留)。
+- **MuFS v3 持久化(同一文件底部)**:磁盘布局 = 块 0 超级块(`MUFS`/版本/generation)、块 1 块位图、块 2–4 inode 表(64×144B)、块 5 目录表(32×80B)、块 6–11 元数据日志、块 12 起 4KB 数据块(共 4MB)。inode 有 8 个直接块 + 1 个单间接块(1024 指针),`file_block_alloc` 按逻辑块号分配并回写间接块。`fs_persist_mount()` 在 `fs_init` 后调用:日志头有效则先重放副本,再校验超级块(版本/块大小/容量/槽数),匹配则读入位图、inode/目录表并把文件体逐块读进页缓冲;否则(磁盘足够大且未分区)格式化为空。写路径 `persist_inode` 只写 144B 的 inode,`persist_data` 只写涉及的 4KB 块并更新位图;结构性变更(create/delete/rename/mkdir/rmdir/chmod/chown/truncate 归零)走 `persist_meta()` 日志提交:写位图/inode/目录副本 → 写日志头(`MUL3` + generation)→ 写真实块 → 清头。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部文件块;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。
 - **editor.c**:128 行 × 79 列全屏编辑器;静态 10KB IO 缓冲(修复旧版 1KB 存盘截断),^S 保存 ^R 重载,PgUp/PgDn 翻页;运行时隐藏硬件光标、用反色单元作光标。
 - **win7.c**:文本模式 Win7 风格桌面——行 0 标题、1..23 桌面、24 任务栏;窗口按 z-order 绘制(活动窗口最后),鼠标点击/标题栏拖拽/最小化/最大化/关闭,开始菜单鼠标/键盘双操作,桌面图标可见;任务栏显示实时内存与 CMOS RTC `HH:MM:SS`。`desktop`/`gui` 命令共用此实现;`run` 之外的 Text Editor/Calculator 可从菜单或图标启动(Calculator 聚焦时直接吃数字/运算符)。
 - **mouse.c + rtc.c**:PS/2 鼠标初始化(0xA8/命令字节/0xF6/0xF4)与 3 字节包解析(9 位 dx/dy、溢出位、按键),映射为 80×25 文本单元;`rtc_read_time` 处理 UIP、BCD/12 小时制,失败时任务栏回退 `UP:MM`。
@@ -351,6 +351,7 @@ USER_SIGTRAMP = 0x08847000
 
 - **build.ps1**:`-Clean/-Run/-Iso/-Jobs` 组合;工具探测顺序 PATH → toolchain\ → tools\ → 常见安装位置;编内核 `-m32 -ffreestanding -O2 -g -Wall -Wextra -fno-tree-loop-distribute-patterns -nostdinc`;链接经 `i686-elf-gcc -nostdlib -T linker.ld`(GCC 驱动而非裸 ld)。构建器按 `include/*.h` 最新时间戳做增量判断(`Test-ObjectFresh`),未过期的 `.o` 直接跳过;剩余 C 文件用 .NET `Process` 并行编译(默认 CPU 核数,可 `-Jobs N` 限制),失败时打印该进程的 stderr。
 - 用户程序:`user/*.c` 用同款交叉编译器、`-fno-pic -fno-pie -nostdlib` 编译,`user/linker.ld` 链接到 0x08048000,`objcopy -I binary -O elf32-i386 -B i386` 生成 `hello_elf.o` 参与内核链接。
+- **独立 SDK(`sdk\`)**:`sdk/include/muos.h` 提供 `int 0x80` 的 write/read/open/close/lseek/exit 内联封装,`sdk/start.s`(NASM)从初始栈取 argc/argv 调 `main` 后 `exit`,`sdk/linker.ld` 产出 0x08048000 的 ET_EXEC;`sdk/build.ps1` 复用同一 `i686-elf-gcc`/`nasm`,输出 `build/sdk/<example>.elf`,`tools/test_sdk.py` 以 `-initrd` 模块运行验证。SDK 与内核源码树解耦,是后续 ports/包管理器/应用的基础。
 - **tools/make_iso.py**:PROJECT 取脚本所在目录;objcopy 出 flat kernel.bin,bootloader 在偏移 4092 补丁内核大小;pycdlib 打 El Torito ISO。测试驱动统一在 `tools/qmp_shell.py`(QMP 按键映射 + 等待 shell/exit/fault 标记)。
 - ISO 路径实测:`-cdrom` 启动 → 自检全 PASS(修复前该路径直接把魔数当指令执行)。
 
@@ -410,12 +411,12 @@ USER_SIGTRAMP = 0x08847000
 
 ## 十一、已知局限(真实清单)
 
-1. 用户窗口仍是**固定虚拟地址** `0x08048000`(每进程独立页目录,内核已 higher-half,但用户态无地址随机化);窗口大小构建期可配(`-SandboxMB`,默认 8MB),最多 8 个进程/线程槽;用户页按需分配并可换出到 MuFS 盘尾部(单页与 600 页压力自检已过,但无文件页缓存、无 swapon 控制与换出优先级)
+1. 用户窗口仍是**固定虚拟地址** `0x08048000`(每进程独立页目录,内核已 higher-half,但用户态无地址随机化);窗口大小构建期可配(`-SandboxMB`,默认 64MB),最多 8 个进程/线程槽;用户页按需分配并可换出到 MuFS 盘尾部(单页与 600 页压力自检已过,但无文件页缓存、无 swapon 控制与换出优先级)
 2. 调度器是单核 100Hz 轮转,无优先级/时间片配额;`nanosleep` 仍独占 CPU(不参与轮转);`kill` 的进程组语义只支持 pid/0/-1;等待唤醒路径上报的子进程要等父进程下一次 wait 才真正 reaped(`last_wait_pid`)
 3. 动态链接由自研 `ld-mu.so` 完成:SysV/GNU hash、`R_386_COPY`、`R_386_IRELATIVE`、静态 TLS(TPOFF/IE/LE/DTPMOD32/DTPOFF32 + 内建 `__tls_get_addr`)与 `.gnu.version`(VERSYM/VERDEF/VERNEED)已支持;真实 musl(`tools/test_realso.py`)与真实 glibc 2.36(`tools/test_glibc.py`:Debian 12 i386 `ld-linux.so.2`+`libc.so.6`+coreutils)均已端到端跑通——glibc 路径下解释器由 `elf32_map_only` 只映射、自重定位由 glibc 完成;尚未覆盖多线程 glibc、`dlopen` 与带 IFUNC 的用户库;遇到未知重定位会明确报错;`MAP_SHARED` 已在 msync/munmap/exit 写回(`PROT_NONE` 已为真实不可访问页,未映射页会先缺页);FAT32/ext2 已以 `/fat`、`/ext2` 接入 VFS(读写、文件与目录的删除/重命名/建目录,整文件回写,暂存缓冲按需从内核堆分配、8MB 上限),ext2 读已支持直接块 + 单/双/三级间接(300KB 双间接文件实测),写支持直接块 + 单/双二级间接(512KB 写实测)
 4. MuFS 是整槽布局(16×64KB,无块分配位图/碎片整理),只支持 16 文件 + 16 目录,元数据表每次全量重写(≈3 扇区),元数据提交有写前日志;FAT32/ext2 已挂载到 `open/read/write/stat/getdents/unlink/rename/mkdir/rmdir`(O_CREAT/O_TRUNC;写为整文件回写,暂存缓冲按需分配、8MB 上限),文件与目录均可改名;ext2 支持创建/覆盖/删除文件与目录(位图分配、目录项插入与合并;读路径单/双/三级间接,写路径直接+单/双二级间接);FAT32 只识别第一个卷;网络为 RTL8139 或 Intel E1000(先试 RTL 再回退)+ ARP/ICMP/UDP/DHCP + TCP(8 段发送队列/RTO 退避/慢开始 + 整数 CUBIC 拥塞避免(C=0.4、beta=0.7)/4 段接收乱序队列/WS 缩放/3 次重复 ACK 快速重传/SACK 记分板/时间戳选项/零窗口 persist 探测/阻塞 accept);VBE 帧缓冲只在自研 ISO 引导路径可用,`-kernel` 仍是 VGA 文本模式;显存按 uncached 恒等映射,桌面依旧是 80×25 字符网格(8×8 字模),并非真正的图形 UI
 5. 内核堆可增长但不可重入(IRQ 上下文需手工加锁),增到 16MB 后不再扩展
-6. 有 16 目录槽但路径/名称上限 64 字符;无盘时文件系统重启即失(有盘时 MuFS 持久化);write 截断不告警;`/dev`、`/proc`、`/etc`、`/bin` 为只读虚拟层
+6. 有 32 目录槽、64 文件槽,单文件 3MB,路径/名称上限 64 字符;无盘时文件系统重启即失(有盘时 MuFS 持久化);`write` 超过 3MB 会短写并返回实际字节数;`/dev`、`/proc`、`/etc`、`/bin` 为只读虚拟层
 7. 键盘仅 US QWERTY;PS/2 鼠标在文本桌面按 8×16 单元粗粒度移动,在 `pixel` 中映射到像素坐标;无滚轮/右键菜单/双击标题栏最大化
 8. 桌面是 80×25 字符网格(ISO 路径经 VBE 帧缓冲渲染,`-kernel` 为 VGA 文本);`pixel` 是合成器窗口管理器(每窗口后备缓冲 + 拖动/关闭/聚焦 + 滚动条 + 按钮/输入框/列表/下拉菜单 + 8 级裁剪栈 + 3 倍字号文本窗口标题/2 倍菜单标题),但仍无工具栏与完整排版控件
 9. BSP 用 PIC 处理定时器/键盘/鼠标/网卡中断,未把外设重定向到 I/O APIC;AP 启动后停在 `ap_entry` 自旋(不参与调度、无本地 APIC 定时器),用户进程仍只在 BSP 上由 IRQ0 抢占,内核 shell 本身仍在启动栈上协作运行

@@ -4,7 +4,7 @@ param(
     [switch]$Iso,
     [switch]$Clean,
     [int]$Jobs = 0,
-    [int]$SandboxMB = 8
+    [int]$SandboxMB = 64
 )
 
 $ErrorActionPreference = "Stop"

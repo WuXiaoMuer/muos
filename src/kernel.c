@@ -112,6 +112,14 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         vga_print("[WARN] No multiboot memory map, using mem_upper fallback\n");
     }
     serial_write("[OK] Physical memory manager initialized\n");
+    {   /* serial copy of the RAM totals so headless tests can assert them */
+        char b[12];
+        serial_write("[mem] total=");
+        u32_to_dec(b, mm_get_total_pages() * 4); serial_write(b);
+        serial_write(" KB free=");
+        u32_to_dec(b, mm_get_free_pages() * 4); serial_write(b);
+        serial_write(" KB\n");
+    }
 
     /* 5. Enable paging */
     mm_enable_paging();

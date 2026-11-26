@@ -33,19 +33,25 @@ def boot(commands, port, tag):
 
 def main():
     os.makedirs(BUILD, exist_ok=True)
-    if not os.path.exists(DISK):
-        with open(DISK, "wb") as f:
-            f.truncate(8 * 1024 * 1024)
+    # MuFS v3 uses the first 4MB; swap takes the second half of the rest.
+    # Recreate the image so the two boots exercise a clean format.
+    want = 16 * 1024 * 1024
+    with open(DISK, "wb") as f:
+        f.truncate(want)
 
-    t1 = boot(["run fsata", "run ata", "swap", "swaptest", "swapstress"], 4466, "boot1")
-    t2 = boot(["run fsread", "run ataread", "swaptest"], 4467, "boot2")
+    t1 = boot(["run fsata", "run fsbig", "run ata", "swap", "swaptest",
+               "swapstress"], 4466, "boot1")
+    t2 = boot(["run fsread", "run fsbigread", "run ataread", "swaptest"], 4467,
+              "boot2")
 
     checks = {
         "boot1 FS-PERSIST-OK": "FS-PERSIST-OK" in t1,
+        "boot1 FS-BIG-OK": "FS-BIG-OK" in t1,
         "boot1 ATA-OK": "ATA-OK" in t1,
         "boot1 SWAP-OK": "SWAP-OK" in t1,
         "boot1 SWAP-STRESS-OK": "SWAP-STRESS-OK" in t1,
         "boot2 FS-PERSIST-OK": "FS-PERSIST-OK" in t2,
+        "boot2 FS-BIG-OK": "FS-BIG-OK" in t2,
         "boot2 ATA-PERSIST-OK": "ATA-PERSIST-OK" in t2,
         "boot2 SWAP-OK": "SWAP-OK" in t2,
     }
