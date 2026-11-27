@@ -1,19 +1,33 @@
-/* wasm.c - minimal WebAssembly MVP interpreter (SDK sample).
+/* wasm.c - WebAssembly MVP interpreter (SDK sample).
  *
- * Supported subset: type/import/function/memory/export/code/data sections,
- * i32 const/local/load/store/add/sub/mul/and/or/xor, call, drop, return,
- * end; one imported WASI function: wasi_snapshot_preview1.fd_write.
- * Memory is one 64KB page. Good enough to run hand-built hello modules and
- * as the seed for a full WASI runtime.
+ * Sections: type/import/function/table/memory/export/elem/code/data.
+ * Instructions: i32 arithmetic/comparison/shifts, f32/f64 arithmetic,
+ * comparison and conversions, memory load/store (i32/f32/f64), locals,
+ * call, call_indirect through the MVP table, structured control flow
+ * (block/loop/if/else/br/br_if/br_table/return/select) and drop.
+ * One imported WASI function: wasi_snapshot_preview1.fd_write.
+ * Memory is one 64KB page.  Block result types are not tracked (branches
+ * reset the value stack to the frame height, like a void block).
  */
 
 #include "muos.h"
 
 #define W_MEM       65536u
 #define W_MAX_FUNCS 32
-#define W_MAX_TYPES 8
-#define W_MAX_LOCAL 32
-#define W_STACK     64
+#define W_MAX_TYPES 16
+#define W_MAX_LOCAL 64
+#define W_STACK     256
+#define W_TABLE     32
+#define W_CTRL      32
+
+typedef union {
+    uint64_t u;
+    double d;
+    float f;
+    int32_t i;
+    uint32_t ui;
+    struct { uint32_t lo, hi; } h;
+} wval_t;
 
 typedef struct {
     uint32_t nparams;
@@ -24,9 +38,17 @@ typedef struct {
     uint32_t type;
     const unsigned char* code;
     uint32_t codelen;
+    uint32_t nparams;
+    uint32_t nresults;
     uint32_t nlocals;
     unsigned char ltype[W_MAX_LOCAL];
 } wfunc_t;
+
+typedef struct {
+    const unsigned char* body;   /* first instruction inside the frame */
+    uint32_t sp;                 /* value-stack height at entry */
+    int is_loop;
+} wctrl_t;
 
 static unsigned char wmem[W_MEM];
 static wtype_t wtypes[W_MAX_TYPES];
@@ -39,6 +61,9 @@ static uint32_t wimport_type[16];
 static int wimport_fdwrite = -1;
 static uint32_t wstart = 0xFFFFFFFFu;
 static const unsigned char* wend;
+static uint32_t wtable[W_TABLE];
+static uint32_t wtable_size;
+static int wfailed;
 
 static uint32_t rd_u32(const unsigned char** p) {
     uint32_t r = 0, shift = 0;
@@ -64,6 +89,11 @@ static int32_t rd_s32(const unsigned char** p) {
     return r;
 }
 
+static void rd_skip64(const unsigned char** p) {
+    unsigned char b;
+    do { b = *(*p)++; } while (b & 0x80);
+}
+
 static uint32_t get32(const unsigned char* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -80,6 +110,112 @@ static int name_eq(const char* a, uint32_t la, const char* b) {
     uint32_t i = 0;
     for (; i < la && b[i]; i++) if (a[i] != b[i]) return 0;
     return i == la && b[i] == '\0';
+}
+
+static void fail(const char* why, uint32_t op) {
+    char hex[8];
+    static const char* digits = "0123456789abcdef";
+    if (wfailed) return;
+    wfailed = 1;
+    hex[0] = '0';
+    hex[1] = 'x';
+    hex[2] = digits[(op >> 4) & 0xF];
+    hex[3] = digits[op & 0xF];
+    hex[4] = '\0';
+    muos_puts("WASM-BAD: ");
+    muos_puts(why);
+    muos_puts(" ");
+    muos_puts(hex);
+    muos_puts("\n");
+}
+
+/* ---- little float helpers (no libm in the SDK) ---- */
+static double w_sqrt(double x) {
+    if (x <= 0.0) return 0.0;
+    double r = x > 1.0 ? x * 0.5 : 1.0;
+    for (int i = 0; i < 40; i++) r = 0.5 * (r + x / r);
+    return r;
+}
+
+static double w_floor(double x) {
+    int i = (int)x;
+    double t = (double)i;
+    return (x < 0.0 && x != t) ? t - 1.0 : t;
+}
+
+static double w_ceil(double x) {
+    int i = (int)x;
+    double t = (double)i;
+    return (x > 0.0 && x != t) ? t + 1.0 : t;
+}
+
+static double w_nearest(double x) {
+    double f = w_floor(x);
+    return (x - f >= 0.5) ? f + 1.0 : f;
+}
+
+static void advance_op(const unsigned char** pp) {
+    unsigned char op = *(*pp)++;
+    switch (op) {
+        case 0x02: case 0x03: case 0x04:
+            (*pp)++;                       /* blocktype */
+            break;
+        case 0x0C: case 0x0D: case 0x10: case 0x11:
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
+        case 0x25: case 0x26:
+            (void)rd_u32(pp);
+            if (op == 0x11) (void)rd_u32(pp);
+            break;
+        case 0x0E: {
+            uint32_t n = rd_u32(pp);
+            for (uint32_t i = 0; i <= n; i++) (void)rd_u32(pp);
+            break;
+        }
+        case 0x41: (void)rd_s32(pp); break;
+        case 0x42: rd_skip64(pp); break;
+        case 0x43: *pp += 4; break;
+        case 0x44: *pp += 8; break;
+        case 0x28: case 0x29: case 0x2A: case 0x2B:
+        case 0x2C: case 0x2D: case 0x2E: case 0x2F:
+        case 0x30: case 0x31: case 0x32: case 0x33:
+        case 0x34: case 0x35:
+        case 0x36: case 0x37: case 0x38: case 0x39:
+        case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E:
+            (*pp)++;                       /* alignment */
+            (void)rd_u32(pp);              /* offset */
+            break;
+        default:
+            break;
+    }
+}
+
+/* Scan forward for the matching `else` (want_else) or `end` at depth 0.
+ * Returns 1 for end, 2 for else, 0 when the function body ends first. */
+static int scan_ctrl(const unsigned char* p, const unsigned char* e,
+                     int want_else, const unsigned char** out) {
+    int depth = 0;
+    while (p < e) {
+        const unsigned char* at = p;
+        unsigned char op = *p;
+        if (op == 0x02 || op == 0x03 || op == 0x04) {
+            depth++;
+            advance_op(&p);
+            continue;
+        }
+        if (op == 0x0B) {
+            if (depth == 0) { *out = at; return 1; }
+            depth--;
+            p++;
+            continue;
+        }
+        if (op == 0x05 && depth == 0) {
+            if (want_else) { *out = at; return 2; }
+            p++;
+            continue;
+        }
+        advance_op(&p);
+    }
+    return 0;
 }
 
 static int parse_module(const unsigned char* buf, uint32_t size) {
@@ -100,7 +236,7 @@ static int parse_module(const unsigned char* buf, uint32_t size) {
             for (uint32_t i = 0; i < n && i < W_MAX_TYPES; i++) {
                 if (*s++ != 0x60) return -1;
                 uint32_t np = rd_u32(&s);
-                s += np;                    /* params are all i32 in our subset */
+                s += np;
                 uint32_t nr = rd_u32(&s);
                 s += nr;
                 wtypes[i].nparams = np;
@@ -126,6 +262,15 @@ static int parse_module(const unsigned char* buf, uint32_t size) {
                 wndef_types[i] = rd_u32(&s);
                 wnfuncs++;
             }
+        } else if (id == 4) {
+            uint32_t n = rd_u32(&s);
+            for (uint32_t i = 0; i < n; i++) {
+                if (*s++ != 0x70) return -1;      /* funcref */
+                uint32_t flags = *s++;
+                uint32_t min = rd_u32(&s);
+                if (flags & 1) rd_u32(&s);
+                wtable_size = min > W_TABLE ? W_TABLE : min;
+            }
         } else if (id == 5) {
             uint32_t n = rd_u32(&s);
             for (uint32_t i = 0; i < n; i++) {
@@ -143,6 +288,20 @@ static int parse_module(const unsigned char* buf, uint32_t size) {
                 uint32_t idx = rd_u32(&s);
                 if (kind == 0 && name_eq(nm, nl, "_start")) wstart = idx;
             }
+        } else if (id == 9) {
+            uint32_t n = rd_u32(&s);
+            for (uint32_t i = 0; i < n; i++) {
+                (void)rd_u32(&s);               /* table index */
+                if (*s++ != 0x41) return -1;    /* offset: i32.const */
+                int32_t off = rd_s32(&s);
+                if (*s++ != 0x0B) return -1;
+                uint32_t cnt = rd_u32(&s);
+                for (uint32_t k = 0; k < cnt; k++) {
+                    uint32_t fi = rd_u32(&s);
+                    if (off >= 0 && (uint32_t)off + k < W_TABLE)
+                        wtable[off + k] = fi;
+                }
+            }
         } else if (id == 10) {
             uint32_t n = rd_u32(&s);
             for (uint32_t i = 0; i < n && i < W_MAX_FUNCS; i++) {
@@ -150,6 +309,8 @@ static int parse_module(const unsigned char* buf, uint32_t size) {
                 const unsigned char* bend = s + body;
                 wfunc_t* f = &wfuncs[i];
                 f->type = wndef_types[i];
+                f->nparams = f->type < wntypes ? wtypes[f->type].nparams : 0;
+                f->nresults = f->type < wntypes ? wtypes[f->type].nresults : 0;
                 uint32_t groups = rd_u32(&s);
                 f->nlocals = 0;
                 for (uint32_t g = 0; g < groups; g++) {
@@ -180,63 +341,222 @@ static int parse_module(const unsigned char* buf, uint32_t size) {
     return (wnimports + wnfuncs) && wstart != 0xFFFFFFFFu ? 0 : -1;
 }
 
-static int32_t call_func(uint32_t idx, const int32_t* args, uint32_t nargs);
+static wval_t call_func(uint32_t idx, const wval_t* args, uint32_t nargs);
 
-static int32_t call_import(uint32_t idx, const int32_t* args) {
+static wval_t call_import(uint32_t idx, const wval_t* args) {
+    wval_t r;
+    r.u = 0;
     if ((int)idx == wimport_fdwrite) {
-        uint32_t fd = (uint32_t)args[0];
-        uint32_t iov = (uint32_t)args[1];
-        uint32_t cnt = (uint32_t)args[2];
-        uint32_t out = (uint32_t)args[3];
+        uint32_t fd = args[0].ui;
+        uint32_t iov = args[1].ui;
+        uint32_t cnt = args[2].ui;
+        uint32_t out = args[3].ui;
         uint32_t total = 0;
         for (uint32_t i = 0; i < cnt; i++) {
             uint32_t p = get32(wmem + iov + i * 8);
             uint32_t l = get32(wmem + iov + i * 8 + 4);
-            if (p + l > W_MEM) return -1;
-            if (muos_write((int)fd, wmem + p, l) != (int)l) return -1;
+            if (p + l > W_MEM) return r;
+            if (muos_write((int)fd, wmem + p, l) != (int)l) return r;
             total += l;
         }
         if (out + 4 <= W_MEM) put32(wmem + out, total);
-        return 0;
     }
-    return 0;
+    return r;
 }
 
-static int32_t call_func(uint32_t idx, const int32_t* args, uint32_t nargs) {
+static wval_t call_func(uint32_t idx, const wval_t* args, uint32_t nargs) {
+    wval_t rv;
+    rv.u = 0;
     if (idx < wnimports) return call_import(idx, args);
 
     const wfunc_t* f = &wfuncs[idx - wnimports];
-    int32_t locals[W_MAX_LOCAL];
-    uint32_t nl = f->nlocals;
-    for (uint32_t i = 0; i < nl; i++) locals[i] = 0;
-    for (uint32_t i = 0; i < nargs && i < W_MAX_LOCAL; i++) locals[i] = args[i];
+    wval_t locals[W_MAX_LOCAL];
+    /* Parameters and declared locals share the index space. */
+    uint32_t nl = f->nparams + f->nlocals;
+    if (nl > W_MAX_LOCAL) nl = W_MAX_LOCAL;
+    for (uint32_t i = 0; i < nl; i++) locals[i].u = 0;
+    for (uint32_t i = 0; i < nargs && i < nl; i++) locals[i] = args[i];
 
-    int32_t st[W_STACK];
+    wval_t st[W_STACK];
     uint32_t sp = 0;
+    wctrl_t cf[W_CTRL];
+    uint32_t cn = 0;
     const unsigned char* p = f->code;
     const unsigned char* e = f->code + f->codelen;
+
+#define PUSH(v) do { if (sp < W_STACK) st[sp++] = (v); } while (0)
+#define POP(v)  do { if (!sp) { fail("stack", 0); return rv; } (v) = st[--sp]; } while (0)
 
     while (p < e) {
         unsigned char op = *p++;
         switch (op) {
+            case 0x00:                  /* unreachable */
+                fail("unreachable", op);
+                return rv;
+            case 0x02:                  /* block */
+            case 0x03: {                /* loop */
+                p++;                    /* blocktype */
+                if (cn < W_CTRL) {
+                    cf[cn].body = p;
+                    cf[cn].sp = sp;
+                    cf[cn].is_loop = (op == 0x03);
+                    cn++;
+                }
+                break;
+            }
+            case 0x04: {                /* if */
+                wval_t c;
+                POP(c);
+                p++;                    /* blocktype */
+                if (cn >= W_CTRL) break;
+                cf[cn].body = p;
+                cf[cn].sp = sp;
+                cf[cn].is_loop = 0;
+                cn++;
+                if (c.ui == 0) {
+                    const unsigned char* q = 0;
+                    int k = scan_ctrl(p, e, 1, &q);
+                    if (k == 2) {           /* else: run the else body */
+                        p = q + 1;
+                    } else if (k == 1) {    /* no else: skip the block */
+                        p = q + 1;
+                        cn--;
+                    } else {
+                        p = e;
+                        cn--;
+                    }
+                }
+                break;
+            }
+            case 0x05: {                /* else: then-branch finished */
+                const unsigned char* q = 0;
+                if (scan_ctrl(p, e, 0, &q)) p = q + 1;
+                else p = e;
+                if (cn) cn--;
+                break;
+            }
             case 0x0B:                  /* end */
-                return 0;
-            case 0x0F:                  /* return */
-                return sp ? st[sp - 1] : 0;
+                if (cn) { cn--; break; }
+                return sp ? st[sp - 1] : rv;
+            case 0x0C: {                /* br */
+                uint32_t d = rd_u32(&p);
+                if (d >= cn) { fail("br", op); return rv; }
+                uint32_t ti = cn - 1 - d;
+                if (cf[ti].is_loop) {
+                    p = cf[ti].body;
+                    sp = cf[ti].sp;
+                    cn = ti + 1;
+                } else {
+                    const unsigned char* q = 0;
+                    if (scan_ctrl(cf[ti].body, e, 0, &q)) p = q + 1;
+                    else p = e;
+                    sp = cf[ti].sp;
+                    cn = ti;
+                }
+                break;
+            }
+            case 0x0D: {                /* br_if */
+                uint32_t d = rd_u32(&p);
+                wval_t c;
+                POP(c);
+                if (!c.ui) break;
+                if (d >= cn) { fail("br_if", op); return rv; }
+                uint32_t ti = cn - 1 - d;
+                if (cf[ti].is_loop) {
+                    p = cf[ti].body;
+                    sp = cf[ti].sp;
+                    cn = ti + 1;
+                } else {
+                    const unsigned char* q = 0;
+                    if (scan_ctrl(cf[ti].body, e, 0, &q)) p = q + 1;
+                    else p = e;
+                    sp = cf[ti].sp;
+                    cn = ti;
+                }
+                break;
+            }
+            case 0x0E: {                /* br_table */
+                uint32_t n = rd_u32(&p);
+                uint32_t pick = 0;
+                wval_t c;
+                POP(c);
+                for (uint32_t i = 0; i <= n; i++) {
+                    uint32_t d = rd_u32(&p);
+                    if (i == c.ui || (i == n && c.ui >= n)) pick = d;
+                }
+                if (pick >= cn) { fail("br_table", op); return rv; }
+                uint32_t ti = cn - 1 - pick;
+                if (cf[ti].is_loop) {
+                    p = cf[ti].body;
+                    sp = cf[ti].sp;
+                    cn = ti + 1;
+                } else {
+                    const unsigned char* q = 0;
+                    if (scan_ctrl(cf[ti].body, e, 0, &q)) p = q + 1;
+                    else p = e;
+                    sp = cf[ti].sp;
+                    cn = ti;
+                }
+                break;
+            }
+            case 0x0F: {                /* return */
+                if (sp) rv = st[sp - 1];
+                return rv;
+            }
+            case 0x10: {                /* call */
+                uint32_t fi = rd_u32(&p);
+                uint32_t np = fi < wnimports ? (wimport_type[fi] < wntypes
+                              ? wtypes[wimport_type[fi]].nparams : 0)
+                              : wfuncs[fi - wnimports].nparams;
+                uint32_t nr = fi < wnimports ? (wimport_type[fi] < wntypes
+                              ? wtypes[wimport_type[fi]].nresults : 0)
+                              : wfuncs[fi - wnimports].nresults;
+                if (sp < np) { fail("call-args", op); return rv; }
+                wval_t a[16];
+                for (uint32_t i = 0; i < np && i < 16; i++) a[i] = st[sp - np + i];
+                sp -= np;
+                wval_t r = call_func(fi, a, np);
+                if (nr) PUSH(r);
+                break;
+            }
+            case 0x11: {                /* call_indirect */
+                uint32_t tidx = rd_u32(&p);
+                (void)rd_u32(&p);       /* table index */
+                wval_t iv;
+                POP(iv);
+                if (iv.ui >= wtable_size) { fail("call_indirect", op); return rv; }
+                uint32_t fi = wtable[iv.ui];
+                uint32_t np = tidx < wntypes ? wtypes[tidx].nparams : 0;
+                uint32_t nr = tidx < wntypes ? wtypes[tidx].nresults : 0;
+                if (sp < np) { fail("indirect-args", op); return rv; }
+                wval_t a[16];
+                for (uint32_t i = 0; i < np && i < 16; i++) a[i] = st[sp - np + i];
+                sp -= np;
+                wval_t r = call_func(fi, a, np);
+                if (nr) PUSH(r);
+                break;
+            }
             case 0x1A:                  /* drop */
                 if (sp) sp--;
                 break;
-            case 0x41:                  /* i32.const */
-                if (sp < W_STACK) st[sp++] = rd_s32(&p);
+            case 0x1B: {                /* select */
+                wval_t c, b, a;
+                POP(c); POP(b); POP(a);
+                PUSH(c.ui ? a : b);
                 break;
+            }
             case 0x20: {                /* local.get */
                 uint32_t i = rd_u32(&p);
-                if (sp < W_STACK) st[sp++] = i < nl ? locals[i] : 0;
+                wval_t v;
+                v.u = i < nl ? locals[i].u : 0;
+                PUSH(v);
                 break;
             }
             case 0x21: {                /* local.set */
                 uint32_t i = rd_u32(&p);
-                if (sp && i < nl) locals[i] = st[--sp];
+                wval_t v;
+                POP(v);
+                if (i < nl) locals[i] = v;
                 break;
             }
             case 0x22: {                /* local.tee */
@@ -245,55 +565,311 @@ static int32_t call_func(uint32_t idx, const int32_t* args, uint32_t nargs) {
                 break;
             }
             case 0x28: {                /* i32.load */
-                p++;                    /* align */
+                p++;
                 uint32_t off = rd_u32(&p);
-                if (!sp) return 0;
-                uint32_t addr = (uint32_t)st[sp - 1] + off;
-                st[sp - 1] = (addr + 4 <= W_MEM) ? (int32_t)get32(wmem + addr) : 0;
+                wval_t a;
+                POP(a);
+                uint32_t addr = a.ui + off;
+                a.i = (addr + 4 <= W_MEM) ? (int32_t)get32(wmem + addr) : 0;
+                PUSH(a);
+                break;
+            }
+            case 0x2A: {                /* f32.load */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t a;
+                POP(a);
+                uint32_t addr = a.ui + off;
+                a.u = (addr + 4 <= W_MEM) ? get32(wmem + addr) : 0;
+                PUSH(a);
+                break;
+            }
+            case 0x2B: {                /* f64.load */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t a;
+                POP(a);
+                uint32_t addr = a.ui + off;
+                a.u = 0;
+                if (addr + 8 <= W_MEM) {
+                    a.h.lo = get32(wmem + addr);
+                    a.h.hi = get32(wmem + addr + 4);
+                }
+                PUSH(a);
                 break;
             }
             case 0x36: {                /* i32.store */
                 p++;
                 uint32_t off = rd_u32(&p);
-                if (sp < 2) return 0;
-                uint32_t val = (uint32_t)st[--sp];
-                uint32_t addr = (uint32_t)st[--sp] + off;
-                if (addr + 4 <= W_MEM) put32(wmem + addr, val);
+                wval_t val, a;
+                POP(val); POP(a);
+                uint32_t addr = a.ui + off;
+                if (addr + 4 <= W_MEM) put32(wmem + addr, val.ui);
                 break;
             }
-            case 0x6A: case 0x6B: case 0x6C: case 0x71: case 0x72: case 0x73: {
-                if (sp < 2) return 0;
-                int32_t b = st[--sp], a = st[--sp];
-                int32_t r = 0;
-                if (op == 0x6A) r = a + b;
-                else if (op == 0x6B) r = a - b;
-                else if (op == 0x6C) r = a * b;
-                else if (op == 0x71) r = a & b;
-                else if (op == 0x72) r = a | b;
-                else r = a ^ b;
-                st[sp++] = r;
+            case 0x38: {                /* f32.store */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t val, a;
+                POP(val); POP(a);
+                uint32_t addr = a.ui + off;
+                if (addr + 4 <= W_MEM) put32(wmem + addr, (uint32_t)(val.u & 0xFFFFFFFFu));
                 break;
             }
-            case 0x10: {                /* call */
-                uint32_t fi = rd_u32(&p);
-                uint32_t tidx = fi < wnimports ? wimport_type[fi]
-                                               : wfuncs[fi - wnimports].type;
-                uint32_t np = tidx < wntypes ? wtypes[tidx].nparams : 0;
-                uint32_t nr = tidx < wntypes ? wtypes[tidx].nresults : 0;
-                if (sp < np) return 0;
-                int32_t a[16];
-                for (uint32_t i = 0; i < np && i < 16; i++) a[i] = st[sp - np + i];
-                sp -= np;
-                int32_t r = call_func(fi, a, np);
-                if (nr && sp < W_STACK) st[sp++] = r;
+            case 0x39: {                /* f64.store */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t val, a;
+                POP(val); POP(a);
+                uint32_t addr = a.ui + off;
+                if (addr + 8 <= W_MEM) {
+                    put32(wmem + addr, val.h.lo);
+                    put32(wmem + addr + 4, val.h.hi);
+                }
+                break;
+            }
+            case 0x41: {                /* i32.const */
+                wval_t v;
+                v.i = rd_s32(&p);
+                PUSH(v);
+                break;
+            }
+            case 0x43: {                /* f32.const */
+                wval_t v;
+                v.u = get32(p);
+                p += 4;
+                PUSH(v);
+                break;
+            }
+            case 0x44: {                /* f64.const */
+                wval_t v;
+                v.h.lo = get32(p);
+                v.h.hi = get32(p + 4);
+                p += 8;
+                PUSH(v);
+                break;
+            }
+            case 0x45: {                /* i32.eqz */
+                wval_t a;
+                POP(a);
+                a.i = (a.i == 0);
+                PUSH(a);
+                break;
+            }
+            case 0x46: case 0x47: case 0x48: case 0x49:
+            case 0x4A: case 0x4B: case 0x4C: case 0x4D:
+            case 0x4E: case 0x4F: {     /* i32 comparisons */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                int t = 0;
+                switch (op) {
+                    case 0x46: t = a.i == b.i; break;
+                    case 0x47: t = a.i != b.i; break;
+                    case 0x48: t = a.i <  b.i; break;
+                    case 0x49: t = a.ui < b.ui; break;
+                    case 0x4A: t = a.i >  b.i; break;
+                    case 0x4B: t = a.ui > b.ui; break;
+                    case 0x4C: t = a.i <= b.i; break;
+                    case 0x4D: t = a.ui <= b.ui; break;
+                    case 0x4E: t = a.i >= b.i; break;
+                    default:   t = a.ui >= b.ui; break;
+                }
+                r.i = t;
+                PUSH(r);
+                break;
+            }
+            case 0x6A: case 0x6B: case 0x6C: case 0x6D:
+            case 0x6E: case 0x6F: case 0x70:
+            case 0x71: case 0x72: case 0x73:
+            case 0x74: case 0x75: case 0x76: {   /* i32 arithmetic */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                switch (op) {
+                    case 0x6A: r.i = a.i + b.i; break;
+                    case 0x6B: r.i = a.i - b.i; break;
+                    case 0x6C: r.i = a.i * b.i; break;
+                    case 0x6D: r.i = b.i ? a.i / b.i : 0; break;
+                    case 0x6E: r.ui = b.ui ? a.ui / b.ui : 0; break;
+                    case 0x6F: r.i = b.i ? a.i % b.i : 0; break;
+                    case 0x70: r.ui = b.ui ? a.ui % b.ui : 0; break;
+                    case 0x71: r.i = a.i & b.i; break;
+                    case 0x72: r.i = a.i | b.i; break;
+                    case 0x73: r.i = a.i ^ b.i; break;
+                    case 0x74: r.i = (int32_t)(a.ui << (b.ui & 31)); break;
+                    case 0x75: r.i = a.i >> (b.ui & 31); break;
+                    default:   r.ui = a.ui >> (b.ui & 31); break;
+                }
+                PUSH(r);
+                break;
+            }
+            case 0x5B: case 0x5C: case 0x5D: case 0x5E:
+            case 0x5F: case 0x60: {     /* f32 comparisons */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                int t = 0;
+                switch (op) {
+                    case 0x5B: t = a.f == b.f; break;
+                    case 0x5C: t = a.f != b.f; break;
+                    case 0x5D: t = a.f <  b.f; break;
+                    case 0x5E: t = a.f >  b.f; break;
+                    case 0x5F: t = a.f <= b.f; break;
+                    default:   t = a.f >= b.f; break;
+                }
+                r.i = t;
+                PUSH(r);
+                break;
+            }
+            case 0x61: case 0x62: case 0x63: case 0x64:
+            case 0x65: case 0x66: {     /* f64 comparisons */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                int t = 0;
+                switch (op) {
+                    case 0x61: t = a.d == b.d; break;
+                    case 0x62: t = a.d != b.d; break;
+                    case 0x63: t = a.d <  b.d; break;
+                    case 0x64: t = a.d >  b.d; break;
+                    case 0x65: t = a.d <= b.d; break;
+                    default:   t = a.d >= b.d; break;
+                }
+                r.i = t;
+                PUSH(r);
+                break;
+            }
+            case 0x8B: case 0x8C: case 0x8D: case 0x8E:
+            case 0x8F: case 0x90: case 0x91:
+            case 0x92: case 0x93: case 0x94: case 0x95:
+            case 0x96: case 0x97: case 0x98: {   /* f32 ops */
+                if (op >= 0x8B && op <= 0x91) {
+                    wval_t a;
+                    POP(a);
+                    switch (op) {
+                        case 0x8B: a.f = a.f < 0 ? -a.f : a.f; break;
+                        case 0x8C: a.f = -a.f; break;
+                        case 0x8D: a.f = (float)w_ceil(a.f); break;
+                        case 0x8E: a.f = (float)w_floor(a.f); break;
+                        case 0x8F: a.f = (float)(int)a.f; break;
+                        case 0x90: a.f = (float)w_nearest(a.f); break;
+                        default:   a.f = (float)w_sqrt(a.f); break;
+                    }
+                    PUSH(a);
+                } else {
+                    wval_t b, a, r;
+                    POP(b); POP(a);
+                    switch (op) {
+                        case 0x92: r.f = a.f + b.f; break;
+                        case 0x93: r.f = a.f - b.f; break;
+                        case 0x94: r.f = a.f * b.f; break;
+                        case 0x95: r.f = a.f / b.f; break;
+                        case 0x96: r.f = a.f < b.f ? a.f : b.f; break;
+                        case 0x97: r.f = a.f > b.f ? a.f : b.f; break;
+                        default:   r.f = (b.u & 0x80000000u) ?
+                                          (a.f < 0 ? -a.f : a.f) :
+                                          (a.f < 0 ? a.f : -a.f); break;
+                    }
+                    PUSH(r);
+                }
+                break;
+            }
+            case 0x99: case 0x9A: case 0x9B: case 0x9C:
+            case 0x9D: case 0x9E: case 0x9F:
+            case 0xA0: case 0xA1: case 0xA2: case 0xA3:
+            case 0xA4: case 0xA5: case 0xA6: {   /* f64 ops */
+                if (op >= 0x99 && op <= 0x9F) {
+                    wval_t a;
+                    POP(a);
+                    switch (op) {
+                        case 0x99: a.d = a.d < 0 ? -a.d : a.d; break;
+                        case 0x9A: a.d = -a.d; break;
+                        case 0x9B: a.d = w_ceil(a.d); break;
+                        case 0x9C: a.d = w_floor(a.d); break;
+                        case 0x9D: a.d = (double)(int)a.d; break;
+                        case 0x9E: a.d = w_nearest(a.d); break;
+                        default:   a.d = w_sqrt(a.d); break;
+                    }
+                    PUSH(a);
+                } else {
+                    wval_t b, a, r;
+                    POP(b); POP(a);
+                    switch (op) {
+                        case 0xA0: r.d = a.d + b.d; break;
+                        case 0xA1: r.d = a.d - b.d; break;
+                        case 0xA2: r.d = a.d * b.d; break;
+                        case 0xA3: r.d = a.d / b.d; break;
+                        case 0xA4: r.d = a.d < b.d ? a.d : b.d; break;
+                        case 0xA5: r.d = a.d > b.d ? a.d : b.d; break;
+                        default:   r.d = (b.u >> 63) ?
+                                         (a.d < 0 ? -a.d : a.d) :
+                                         (a.d < 0 ? a.d : -a.d); break;
+                    }
+                    PUSH(r);
+                }
+                break;
+            }
+            case 0xA8: case 0xA9: {     /* i32.trunc_f32_s/u */
+                wval_t a, r;
+                POP(a);
+                r.i = (int32_t)a.f;
+                PUSH(r);
+                break;
+            }
+            case 0xAA: case 0xAB: {     /* i32.trunc_f64_s/u */
+                wval_t a, r;
+                POP(a);
+                r.i = (int32_t)a.d;
+                PUSH(r);
+                break;
+            }
+            case 0xB2: case 0xB3: {     /* f32.convert_i32_s/u */
+                wval_t a, r;
+                POP(a);
+                r.f = (op == 0xB2) ? (float)a.i : (float)a.ui;
+                PUSH(r);
+                break;
+            }
+            case 0xB6: {                /* f32.demote_f64 */
+                wval_t a, r;
+                POP(a);
+                r.f = (float)a.d;
+                PUSH(r);
+                break;
+            }
+            case 0xB7: case 0xB8: {     /* f64.convert_i32_s/u */
+                wval_t a, r;
+                POP(a);
+                r.d = (op == 0xB7) ? (double)a.i : (double)a.ui;
+                PUSH(r);
+                break;
+            }
+            case 0xBB: {                /* f64.promote_f32 */
+                wval_t a, r;
+                POP(a);
+                r.d = (double)a.f;
+                PUSH(r);
+                break;
+            }
+            case 0xBC: {                /* i32.reinterpret_f32 */
+                wval_t a;
+                POP(a);
+                a.u &= 0xFFFFFFFFu;
+                PUSH(a);
+                break;
+            }
+            case 0xBE: {                /* f32.reinterpret_i32 */
+                wval_t a;
+                POP(a);
+                a.u &= 0xFFFFFFFFu;
+                PUSH(a);
                 break;
             }
             default:
-                muos_puts("WASM-BAD: opcode\n");
-                return 0;
+                fail("opcode", op);
+                return rv;
         }
     }
-    return 0;
+    return sp ? st[sp - 1] : rv;
+#undef PUSH
+#undef POP
 }
 
 int main(int argc, char** argv) {
@@ -320,6 +896,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     call_func(wstart, 0, 0);
+    if (wfailed) return 1;
     muos_puts("WASM-OK\n");
     return 0;
 }

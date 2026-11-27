@@ -27,9 +27,10 @@
 
 - [x] 最小 SDK:`sdk/include/muos.h`(int 0x80 封装)+ `sdk/start.s` + `sdk/linker.ld` + `sdk/examples/hello.c`,`sdk/build.ps1` 用同一 i686-elf 工具链产出 ET_EXEC;`tools/test_sdk.py` 以 `-initrd` 模块运行并校验 `SDK-HELLO-OK`/argv/退出码
 - [x] 包管理器 `mpkg`:宿主 `tools/mkmpk.py` 生成 MPK1 v2 包(包头含安装前缀 + 64 字节条目 + FNV-1a),MuOS 内 `mpkg install/list/info/remove` 默认装到 `/opt/<name>/`、清单写 `/pkg/<name>.list`;`tools/test_mpkg.py` 两次启动验证安装、运行、持久化、列表/信息/卸载
+- [x] 仓库索引与依赖:`tools/mkrepo.py` 生成文本索引 MREPO1(名称/版本/大小/整包 FNV-1a/前缀/依赖/归档 + 条目区键控校验),`mpkg repo/search/install <name>` 支持索引加载、依赖递归安装(深度 8)与整包校验,篡改包返回 `MPKG-CHECKSUM`;`/lib/repo.idx` 作为默认索引自动加载,`tools/test_repo.py` 校验依赖顺序、持久化与篡改拒绝
 - [x] 应用集(真实 glibc coreutils):`tools/test_apps.py` 把 `ld-linux.so.2`+`libc.so.6`(前缀 `/`)与 `echo/cat/pwd/uname/head/wc/true/false`(前缀 `/opt/coreutils`)打成 MPK 包装进 MuFS,重启后无 `-initrd` 模块直接运行;`exec` 支持多参数与 `/opt/<pkg>/bin` PATH 查找
-- [x] WASM MVP:`sdk/examples/wasm.c` 用户态解释器(type/import/function/memory/export/code/data 段,I32 运算/load/store/call/drop/return,64KB 内存,WASI `fd_write`),`tools/mkwasm.py` 生成 130B hello 模块,`tools/test_wasm.py` 校验 `HELLO-WASM`/`WASM-OK`;控制流/浮点/表与 JIT 待做
-- [x] 设备内 tcc(Debian i386 0.9.27):glibc 运行时 + tcc 包(二进制/`libtcc1.a`/头文件)装进 MuFS,`tcc -B/opt/tcc/lib/tcc -nostdlib` 编译 freestanding C,重启后再次编译与运行;`tools/test_tcc.py` 校验 `TCC-ON-DEVICE-OK`
+- [x] WASM MVP:`sdk/examples/wasm.c` 用户态解释器(type/import/function/table/memory/export/elem/code/data 段,i32 全部算术/比较/移位,load/store,call,**call_indirect**,select,block/loop/if/else/br/br_if/br_table/return,**f32/f64** 算术与转换,WASI `fd_write`),`tools/mkwasm.py` 生成 427B 模块,`tools/test_wasm.py` 校验 `HELLO-WASM`/`LOOP-OK`/`FLOAT-OK`/`INDIRECT-OK`/`ALL-OK`;i64/SIMD/JIT 待做
+- [x] 设备内 tcc(Debian i386 0.9.27):glibc 运行时 + tcc 包(二进制/`libtcc1.a`/头文件/**SDK 的 `muos.h`**)装进 MuFS,`tcc -B/opt/tcc/lib/tcc -nostdlib` 编译 freestanding C(含**双文件一次编译链接**),重启后再次编译与运行;`tools/test_tcc.py` 校验 `TCC-ON-DEVICE-OK`/`TCC-MULTI-OK`
 - [x] 工具链放到外部卷:`mpkg install ... /ext2` 把 tcc 套装到 ext2,内核 `exec` 新增 `fat/`、`ext2/` 分支(4MB 内核暂存 → 同一 ELF 装载路径),`execve(11)` 支持 `VFS_T_EXT`;`tools/test_tcc_ext.py` 从 `/ext2/t/bin/tcc` 直接编译并在 `/ext2/h` 运行,校验 `TCC-ON-DEVICE-OK`
 
 ### P1 收尾 ABI 小缺口(低风险,继续按真实二进制驱动)

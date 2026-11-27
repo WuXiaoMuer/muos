@@ -65,6 +65,7 @@ muos/
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
 │                    test_apps.py、test_wasm.py、test_tcc.py、test_tcc_ext.py、
+│                    test_repo.py、mkrepo.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -164,6 +165,8 @@ python tools\test_glibc.py
 python tools\test_sdk.py
 # 包管理器:mkmpk 打包 → mpkg 安装到 /opt → 重启后运行/列出/卸载
 python tools\test_mpkg.py
+# 仓库索引:依赖解析 + 整包校验 + 篡改包拒绝
+python tools\test_repo.py
 # 应用集:把真实 glibc coreutils 作为包安装,重启后无模块直接运行
 python tools\test_apps.py
 # WASM MVP:手写 hello.wasm 经内置解释器执行(WASI fd_write)
@@ -224,7 +227,26 @@ python tools\test_mpkg.py     # 安装 → 运行 → 重启 → 列出/查看/�
 - 安装布局:`<root><prefix>/<path>`;默认前缀 `/opt/<name>`,`mkmpk.py ... name /` 可装系统包(如 glibc 运行时到 `/lib`),`/opt/<name>` 避开只读虚拟 `/usr/bin`;清单写到 `/pkg/<name>.list`。
 - `mpkg install/list/info/remove [root]` 的 `root` 可指向 `/ext2` 等挂载点。
 - 测试覆盖:安装 4 项、从 `/opt/hello-1.0/bin/hello` 运行、重启后仍可运行、`list/info/remove` 生效、清单删除后 `info` 返回未安装。
-- 尚未实现:依赖解析/版本约束、签名与仓库索引。
+
+### 仓库索引、依赖与校验
+
+`tools/mkrepo.py` 扫描目录里的 `.mpk` 生成文本索引 `MREPO1`(包名/版本/大小/整包 FNV-1a/前缀/依赖/文件名),索引头带对整个条目区的键控 FNV-1a(完整性校验,非密码学签名):
+
+```powershell
+python tools\mkrepo.py build\repo\pkg build\repo\pkg\repo.idx app-1.0=dep-1.0
+python tools\test_repo.py    # 加载索引 → 搜索 → 按名安装(自动依赖)→ 拒绝篡改包
+```
+
+```text
+execmod 0 repo /lib/repo.idx   → MPKG-REPO-OK 3
+execmod 0 search               → app-1.0 1.0 / bad-1.0 1.0 / dep-1.0 1.0
+execmod 0 install app-1.0      → MPKG-OK dep-1.0 → MPKG-OK app-1.0 → MPKG-INSTALLED app-1.0
+execmod 0 install bad-1.0      → MPKG-CHECKSUM bad-1.0   (文件被改,校验不符)
+```
+
+- `install <name>` 与 `.mpk` 文件名区分:带 `.mpk` 走原来的直接安装,否则从索引解析并递归安装依赖(深度上限 8)。
+- 安装前校验整包大小与 FNV-1a;索引条目与归档都在索引所在目录下解析,因此 `-initrd` 的 `/lib/repo.idx` + `/lib/*.mpk` 可直接组成一个仓库。
+- 尚未实现:版本约束求解、多仓库合并、真实签名(PGP/minisign)。
 
 ## 应用集(真实 glibc coreutils 作为包)
 
@@ -245,15 +267,18 @@ exec uname -a
 
 ## WASM MVP
 
-`sdk/examples/wasm.c` 是用户态 WebAssembly 解释器种子(约 330 行),`tools/mkwasm.py` 生成一个 130 字节的 hello 模块:
+`sdk/examples/wasm.c` 是用户态 WebAssembly 解释器,`tools/mkwasm.py` 生成一个 427 字节的测试模块:
 
 ```powershell
-python tools\test_wasm.py     # 输出 HELLO-WASM / WASM-OK
+python tools\test_wasm.py     # HELLO-WASM / LOOP-OK / FLOAT-OK / INDIRECT-OK / ALL-OK
 ```
 
-- 支持 MVP 子集:type/import/function/memory/export/code/data 段,I32 const/local/load/store/add/sub/mul/and/or/xor、call、drop、return、end;单页 64KB 线性内存。
-- 唯一导入 `wasi_snapshot_preview1.fd_write`,直接映射到 MuOS 的 `write`。
-- 尚未支持:浮点、控制流(block/loop/br/if)、表与间接调用、WASI 文件预打开、JIT。
+- 段:type/import/function/**table**/memory/export/**elem**/code/data。
+- 指令:i32 算术/比较/移位/取余,`local.get/set/tee`,load/store(含 f32/f64),`call`、**`call_indirect`**(经 MVP 函数表)、`select`、`drop`。
+- 控制流:**block/loop/if/else/br/br_if/br_table/return**;分支把值栈回退到帧入口高度(不跟踪块结果类型)。
+- 浮点:f32/f64 的 const/load/store、比较、abs/neg/ceil/floor/trunc/nearest/**sqrt**(牛顿迭代,不依赖 libm)、四则、min/max/copysign,以及 `i32.trunc_f*`、`f*.convert_i32`、promote/demote、reinterpret。
+- 唯一导入 `wasi_snapshot_preview1.fd_write`,直接映射到 MuOS 的 `write`;单页 64KB 线性内存。
+- 尚未支持:i64、SIMD、bulk memory、多页内存增长、WASI 文件预打开、JIT。
 
 ## P5:设备内 tcc(在 MuOS 上编译 C)
 
@@ -266,6 +291,7 @@ exec /tcc-hello          → TCC-ON-DEVICE-OK
 
 - `-B` 指向包内库目录(含 `libtcc1.a` 与 `include/`),`-nostdlib` 编译无 libc 的 freestanding 程序。
 - 示例源码用内联 `int $0x80` 直接 `write`/`exit`,入口 `_start`。
+- **SDK 头文件与多文件编译**:包内附带 `sdk/include/muos.h`(`-B` 目录下的 `include/`),两份源码 `m1.c`(包含 `muos.h`、调用 `helper()`)/`m2.c`(实现 `helper()`)由一次 `tcc -o /tcc-multi m1.c m2.c` 编译并链接,运行输出 `TCC-MULTI-OK`。
 - 第二次启动无任何 `-initrd` 模块:既运行上次编出的 `/tcc-hello`,也重新编译 `/tcc2` 并运行。
 - 物料获取(需联网):`tcc_0.9.27+git20200814.62c30a4a-1_i386.deb`(deb.debian.org `pool/main/t/tcc/`),解出 `usr/bin/tcc`、`usr/lib/i386-linux-gnu/tcc/{libtcc1.a,include/*}` 到 `build/tcc/root`;`tools/test_tcc.py` 会自动组包。
 - 选包注意:Debian 13 的 tcc 依赖 `GLIBC_2.38`,必须用 bookworm 版本(`0.9.27+git20200814...-1`),运行时还需 `/lib` 下 `libm.so.6`、`libpthread.so.0`、`libdl.so.2`。

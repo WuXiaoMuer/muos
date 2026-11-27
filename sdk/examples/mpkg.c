@@ -8,6 +8,13 @@
  *
  * Install layout: <root>/usr/<path>, manifest <root>/var/pkg/<name>.list.
  * `root` is "" (MuFS) or a mount point such as "/ext2".
+ *
+ * Repository support (`repo`/`search`/`install <name>`) uses a text index
+ * (MREPO1) written by tools/mkrepo.py: one line per package with name,
+ * version, size, whole-archive FNV-1a, prefix, dependencies and archive
+ * file name.  The index header carries a keyed FNV-1a over the entry lines
+ * (integrity only, not a cryptographic signature).  Installing by name
+ * resolves dependencies recursively and verifies size+checksum first.
  */
 
 #include "muos.h"
@@ -15,8 +22,27 @@
 #define MPK_HDR 56
 #define MPK_ENT 64
 #define PATHMAX 160
+#define REPO_MAX 16
+#define REPO_BUF 8192
 
 static unsigned char iobuf[8192];
+
+typedef struct {
+    char name[24];
+    char ver[8];
+    unsigned size;
+    unsigned fnv;
+    char prefix[24];
+    char deps[48];
+    char arc[40];
+} rentry_t;
+
+static rentry_t repo[REPO_MAX];
+static unsigned repo_n;
+static char repo_base[64];
+static char repo_visited[REPO_MAX];
+
+static int install_pkg(const char* arc, const char* root);
 
 static unsigned le32(const unsigned char* p) {
     return (unsigned)p[0] | ((unsigned)p[1] << 8) |
@@ -92,6 +118,188 @@ static void ensure_parent(const char* path) {
 static void root_path(char* out, const char* root, const char* suffix) {
     copy_str(out, root, PATHMAX);
     append_str(out, suffix, PATHMAX);
+}
+
+/* ---- repository index (MREPO1) ---- */
+
+static unsigned parse_hex8(const char* s) {
+    unsigned v = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = s[i];
+        unsigned d;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10);
+        else return v;
+        v = (v << 4) | d;
+    }
+    return v;
+}
+
+static int repo_field(char** pp, char* out, unsigned max) {
+    char* p = *pp;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p || *p == '\n') return 0;
+    unsigned i = 0;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+        if (i + 1 < max) out[i++] = *p;
+        p++;
+    }
+    out[i] = '\0';
+    *pp = p;
+    return 1;
+}
+
+static int repo_load(const char* path) {
+    int fd = muos_open(path, MUOS_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    int n = read_full(fd, iobuf, REPO_BUF - 1);
+    muos_close(fd);
+    if (n <= 8 || iobuf[0] != 'M' || iobuf[1] != 'R' || iobuf[2] != 'E' ||
+        iobuf[3] != 'P' || iobuf[4] != 'O' || iobuf[5] != '1' ||
+        iobuf[6] != ' ')
+        return -2;
+    iobuf[n] = '\0';
+
+    char* p = (char*)iobuf + 7;
+    unsigned cnt = 0;
+    while (*p >= '0' && *p <= '9') cnt = cnt * 10 + (unsigned)(*p++ - '0');
+    while (*p == ' ') p++;
+    unsigned want = parse_hex8(p);
+    while (*p && *p != '\n') p++;
+    if (*p == '\n') p++;
+
+    /* keyed FNV-1a over the entry lines */
+    unsigned h = 2166136261u;
+    for (char* q = p; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+    for (const char* k = "MUOS-REPO-V1"; *k; k++) {
+        h ^= (unsigned char)*k;
+        h *= 16777619u;
+    }
+    if (h != want) return -3;
+
+    /* index directory: every archive is resolved relative to it */
+    unsigned dn = muos_strlen(path);
+    unsigned cut = 0;
+    for (unsigned i = 0; i < dn; i++) if (path[i] == '/') cut = i;
+    if (cut && cut + 1 < sizeof(repo_base)) {
+        for (unsigned i = 0; i < cut; i++) repo_base[i] = path[i];
+        repo_base[cut] = '\0';
+    } else {
+        repo_base[0] = '\0';
+    }
+
+    repo_n = 0;
+    while (*p && repo_n < REPO_MAX && repo_n < cnt) {
+        rentry_t* r = &repo[repo_n];
+        char sz[16], sum[16];
+        if (!repo_field(&p, r->name, sizeof(r->name)) ||
+            !repo_field(&p, r->ver, sizeof(r->ver)) ||
+            !repo_field(&p, sz, sizeof(sz)) ||
+            !repo_field(&p, sum, sizeof(sum)) ||
+            !repo_field(&p, r->prefix, sizeof(r->prefix)) ||
+            !repo_field(&p, r->deps, sizeof(r->deps)) ||
+            !repo_field(&p, r->arc, sizeof(r->arc)))
+            break;
+        r->size = 0;
+        for (int i = 0; sz[i] >= '0' && sz[i] <= '9'; i++)
+            r->size = r->size * 10 + (unsigned)(sz[i] - '0');
+        r->fnv = parse_hex8(sum);
+        repo_n++;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    return (int)repo_n;
+}
+
+static int repo_find(const char* name) {
+    for (unsigned i = 0; i < repo_n; i++)
+        if (str_eq(repo[i].name, name)) return (int)i;
+    return -1;
+}
+
+static int check_archive(const char* path, unsigned size, unsigned fnv) {
+    int fd = muos_open(path, MUOS_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    unsigned total = 0, h = 2166136261u;
+    int r;
+    while ((r = muos_read(fd, iobuf, sizeof(iobuf))) > 0) {
+        for (int i = 0; i < r; i++) { h ^= iobuf[i]; h *= 16777619u; }
+        total += (unsigned)r;
+    }
+    muos_close(fd);
+    return (total == size && h == fnv) ? 0 : -2;
+}
+
+static int install_name(const char* name, const char* root, int depth) {
+    int i = repo_find(name);
+    if (i < 0) {
+        muos_puts("MPKG-BAD: no package ");
+        muos_puts(name);
+        muos_puts("\n");
+        return 1;
+    }
+    if (repo_visited[i]) return 0;
+    repo_visited[i] = 1;
+    if (depth > 8) {
+        muos_puts("MPKG-BAD: dependency depth\n");
+        return 1;
+    }
+    rentry_t* r = &repo[i];
+
+    if (!str_eq(r->deps, "-") && r->deps[0]) {
+        char deps[48];
+        copy_str(deps, r->deps, sizeof(deps));
+        unsigned start = 0;
+        for (unsigned k = 0; ; k++) {
+            if (deps[k] == ',' || deps[k] == '\0') {
+                char one[32];
+                unsigned len = k - start;
+                if (len >= sizeof(one)) len = sizeof(one) - 1;
+                for (unsigned j = 0; j < len; j++) one[j] = deps[start + j];
+                one[len] = '\0';
+                if (len && install_name(one, root, depth + 1)) return 1;
+                if (!deps[k]) break;
+                start = k + 1;
+            }
+        }
+    }
+
+    char path[PATHMAX];
+    root_path(path, repo_base, "/");
+    append_str(path, r->arc, PATHMAX);
+    int c = check_archive(path, r->size, r->fnv);
+    if (c != 0) {
+        muos_puts("MPKG-CHECKSUM ");
+        muos_puts(name);
+        muos_puts("\n");
+        return 1;
+    }
+    if (install_pkg(path, root)) return 1;
+    if (depth == 0) {
+        muos_puts("MPKG-INSTALLED ");
+        muos_puts(name);
+        muos_puts("\n");
+    }
+    return 0;
+}
+
+static void repo_search(void) {
+    for (unsigned i = 0; i < repo_n; i++) {
+        muos_puts(repo[i].name);
+        muos_puts(" ");
+        muos_puts(repo[i].ver);
+        muos_puts("\n");
+    }
+    muos_puts("MPKG-SEARCH-OK ");
+    muos_putdec((int)repo_n);
+    muos_puts("\n");
+}
+
+static int ends_with(const char* s, const char* suf) {
+    unsigned ls = muos_strlen(s), lf = muos_strlen(suf);
+    if (lf > ls) return 0;
+    return str_eq(s + ls - lf, suf);
 }
 
 static int install_pkg(const char* arc, const char* root) {
@@ -303,14 +511,47 @@ static int info_pkg(const char* name, const char* root) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        muos_puts("usage: mpkg install <arc> [root] | list [root] | "
-                  "remove <name> [root] | info <name> [root]\n");
+        muos_puts("usage: mpkg install <arc|name> [root] | list [root] | "
+                  "remove <name> [root] | info <name> [root] | "
+                  "repo <index> | search\n");
         return 1;
     }
     const char* cmd = argv[1];
+    /* A default repository index, when present as a -initrd module, lets
+     * `install <name>` / `search` work without an explicit `repo` call. */
+    (void)repo_load("/lib/repo.idx");
+    if (str_eq(cmd, "repo")) {
+        if (argc < 3) return 1;
+        int r = repo_load(argv[2]);
+        if (r < 0) {
+            muos_puts(r == -1 ? "MPKG-BAD: cannot open repo\n"
+                              : "MPKG-BAD: repo format/signature\n");
+            return 1;
+        }
+        muos_puts("MPKG-REPO-OK ");
+        muos_putdec(r);
+        muos_puts("\n");
+        return 0;
+    }
+    if (str_eq(cmd, "search")) {
+        if (!repo_n) {
+            muos_puts("MPKG-BAD: no repo loaded\n");
+            return 1;
+        }
+        repo_search();
+        return 0;
+    }
     if (str_eq(cmd, "install")) {
         if (argc < 3) return 1;
-        return install_pkg(argv[2], argc > 3 ? argv[3] : "");
+        if (ends_with(argv[2], ".mpk"))
+            return install_pkg(argv[2], argc > 3 ? argv[3] : "");
+        /* repository install: resolve dependencies, then verify + install */
+        if (!repo_n) {
+            muos_puts("MPKG-BAD: no repo loaded\n");
+            return 1;
+        }
+        for (unsigned i = 0; i < REPO_MAX; i++) repo_visited[i] = 0;
+        return install_name(argv[2], argc > 3 ? argv[3] : "", 0);
     }
     if (str_eq(cmd, "list")) {
         return list_pkgs(argc > 2 ? argv[2] : "");

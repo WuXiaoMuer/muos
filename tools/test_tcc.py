@@ -37,6 +37,25 @@ void _start(void) {
 }
 '''
 
+# Two-file build against the SDK header bundled in the package:
+# m1.c includes <muos.h> (found through -B<dir>/include) and calls helper()
+# defined in m2.c; both objects are linked by a single tcc invocation.
+MULTI_MAIN_C = r'''
+#include "muos.h"
+
+extern int helper(void);
+
+void _start(void) {
+    if (helper() == 42) muos_puts("TCC-MULTI-OK\n");
+    else muos_puts("TCC-MULTI-BAD\n");
+    muos_exit(0);
+}
+'''
+
+MULTI_LIB_C = r'''
+int helper(void) { return 42; }
+'''
+
 
 def build_sdk(example):
     return subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -65,6 +84,13 @@ def prepare():
                         os.path.join(SRC, "lib", "tcc", "include", f))
     with open(os.path.join(SRC, "share", "hello.c"), "w", newline="\n") as f:
         f.write(HELLO_C)
+    # SDK header + a two-file sample for the multi-translation-unit build.
+    shutil.copyfile(os.path.join(ROOT, "sdk", "include", "muos.h"),
+                    os.path.join(SRC, "lib", "tcc", "include", "muos.h"))
+    with open(os.path.join(SRC, "m1.c"), "w", newline="\n") as f:
+        f.write(MULTI_MAIN_C)
+    with open(os.path.join(SRC, "m2.c"), "w", newline="\n") as f:
+        f.write(MULTI_LIB_C)
     # glibc runtime package (reuse the Debian files)
     rt = os.path.join(BUILD, "tcc", "rt")
     shutil.rmtree(rt, ignore_errors=True)
@@ -100,7 +126,7 @@ def boot(commands, port, tag, with_modules=True):
     try:
         sh.start()
         for cmd in commands:
-            sh.run(cmd)
+            sh.run_checked(cmd)
     finally:
         sh.close()
     return sh.text()
@@ -128,6 +154,8 @@ def main():
         "execmod 0 install /lib/tcc.mpk",
         "exec /opt/tcc/bin/tcc -B/opt/tcc/lib/tcc -nostdlib -o /tcc-hello /opt/tcc/share/hello.c",
         "exec /tcc-hello",
+        "exec /opt/tcc/bin/tcc -B/opt/tcc/lib/tcc -nostdlib -o /tcc-multi /opt/tcc/m1.c /opt/tcc/m2.c",
+        "exec /tcc-multi",
         "exec echo BOOT1-DONE",
     ], 4454, "boot1")
     t2 = boot([
@@ -141,6 +169,9 @@ def main():
         "tcc installed": "MPKG-OK tcc" in t1,
         "on-device compile ok": "[user] exit code=0" in t1.split("exec /opt/tcc/bin/tcc", 1)[-1],
         "compiled program runs": "TCC-ON-DEVICE-OK" in t1,
+        "multi-file compile ok": "[user] exit code=0" in t1.split(
+            "-o /tcc-multi", 1)[-1],
+        "multi-file program runs": "TCC-MULTI-OK" in t1,
         "boot2 compiled program persists": "TCC-ON-DEVICE-OK" in t2,
         "boot2 recompile runs": "TCC-ON-DEVICE-OK" in t2.split("exec /tcc2", 1)[-1],
         "no fault": "[user] fault" not in (t1 + t2),

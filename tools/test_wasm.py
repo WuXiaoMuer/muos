@@ -1,4 +1,4 @@
-"""test_wasm.py - run a hand-built WebAssembly MVP module on MuOS.
+﻿"""test_wasm.py - run a hand-built WebAssembly MVP module on MuOS.
 
 Builds sdk/examples/wasm.c (minimal interpreter: i32/memory/call + WASI
 fd_write), packs the module emitted by tools/mkwasm.py as a module and runs
@@ -34,9 +34,9 @@ def main():
             "-initrd", f"{os.path.join(SDK, 'wasm.elf')},{WASM}",
             "-m", "256M", "-nic", "user,model=rtl8139",
             "-display", "none", "-serial", f"file:{log}",
-            "-qmp", "tcp:127.0.0.1:4456,server,nowait",
+            "-qmp", "tcp:127.0.0.1:4486,server,nowait",
             "-no-reboot", "-no-shutdown"]
-    sh = Shell(args, log, 4456)
+    sh = Shell(args, log, 4486)
     try:
         sh.start()
         sh.run("mods")
@@ -49,6 +49,10 @@ def main():
         "kernel self-tests": "90 passed, 0 failed" in txt,
         "module loaded": "[mods] count=2" in txt,
         "wasm printed": "HELLO-WASM" in txt,
+        "loop/br control flow": "LOOP-OK" in txt,
+        "f32/f64 arithmetic": "FLOAT-OK" in txt,
+        "call_indirect": "INDIRECT-OK" in txt,
+        "all feature checks": "ALL-OK" in txt,
         "runtime completed": "WASM-OK" in txt,
         "clean exit": "[user] exit code=0" in txt,
         "no fault": "[user] fault" not in txt,
