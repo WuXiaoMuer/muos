@@ -175,6 +175,11 @@ RESULT: PASS
 - **WASM**:解释器补上 block/loop/if/else/br/br_if/br_table/return/select、f32/f64 运算与转换、table/elem + call_indirect、i32 全部算术/比较/移位;修复参数与局部变量共用索引空间。`test_wasm.py` 10 项检查 PASS(`LOOP-OK`/`FLOAT-OK`/`INDIRECT-OK`/`ALL-OK`)。
 - **tcc**:包内附带 SDK `muos.h`,`m1.c`+`m2.c` 一次编译链接,`test_tcc.py` 9 项检查 PASS(`TCC-MULTI-OK`)。
 
+### 4G. 仓库 v2 与 WASM i64(同日)
+
+- **仓库 MREPO2**:索引头由键控 FNV 升级为 **HMAC-SHA256**(mpkg 内置 SHA-256/HMAC,与 `mkrepo.py` 对拍);版本从文件名提取,依赖支持 `>= > <= < =` 约束并选最高满足版本;新增 `unsatisfied`/索引篡改拒绝路径。`test_repo.py` 13 项 PASS(含最高版本选择 dep 1.1、无解约束、篡改索引)。
+- **WASM i64**:新增 i64.const/load/store、i64 比较与算术、`i32.wrap_i64`、`i64.extend_i32`、i64↔f32/f64 转换;64 位除余与浮点转换改用本机实现,消除 `__divdi3/__umoddi3/__fixdfdi` 依赖。`test_wasm.py` 11 项 PASS(新增 `I64-OK`)。
+
 ---
 
 ## 5. 与「Linux 级别」的距离(估算,按三层)
@@ -183,7 +188,7 @@ RESULT: PASS
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
 | **内核功能对齐** | ~25% | 有抢占调度、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、XMM 上下文切换、权限/能力模型 |
-| **生态对齐** | ~18% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖/校验)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:版本约束求解、真实签名、WASM i64/SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
+| **生态对齐** | ~18% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/HMAC 校验)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、公钥签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
 

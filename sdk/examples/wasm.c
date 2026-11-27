@@ -22,6 +22,7 @@
 
 typedef union {
     uint64_t u;
+    int64_t l;
     double d;
     float f;
     int32_t i;
@@ -94,6 +95,19 @@ static void rd_skip64(const unsigned char** p) {
     do { b = *(*p)++; } while (b & 0x80);
 }
 
+static int64_t rd_s64(const unsigned char** p) {
+    uint64_t r = 0;
+    int shift = 0;
+    unsigned char b;
+    do {
+        b = *(*p)++;
+        if (shift < 64) r |= (uint64_t)(b & 0x7F) << shift;
+        shift += 7;
+    } while (b & 0x80);
+    if (shift < 64 && (b & 0x40)) r |= (~(uint64_t)0) << shift;
+    return (int64_t)r;
+}
+
 static uint32_t get32(const unsigned char* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -127,6 +141,64 @@ static void fail(const char* why, uint32_t op) {
     muos_puts(" ");
     muos_puts(hex);
     muos_puts("\n");
+}
+
+/* ---- 64-bit helpers (avoid libgcc __divdi3/__fixdfdi in a -nostdlib build) ---- */
+static uint64_t u64_div(uint64_t a, uint64_t b) {
+    if (!b) return 0;
+    uint64_t q = 0, r = 0;
+    for (int i = 63; i >= 0; i--) {
+        r = (r << 1) | ((a >> i) & 1);
+        if (r >= b) { r -= b; q |= (uint64_t)1 << i; }
+    }
+    return q;
+}
+
+static uint64_t u64_mod(uint64_t a, uint64_t b) {
+    if (!b) return 0;
+    uint64_t r = 0;
+    for (int i = 63; i >= 0; i--) {
+        r = (r << 1) | ((a >> i) & 1);
+        if (r >= b) r -= b;
+    }
+    return r;
+}
+
+static int64_t s64_div(int64_t a, int64_t b) {
+    if (!b) return 0;
+    int neg = (a < 0) != (b < 0);
+    uint64_t ua = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t ub = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    int64_t q = (int64_t)u64_div(ua, ub);
+    return neg ? -q : q;
+}
+
+static int64_t s64_mod(int64_t a, int64_t b) {
+    if (!b) return 0;
+    uint64_t ua = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t ub = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    int64_t r = (int64_t)u64_mod(ua, ub);
+    return a < 0 ? -r : r;
+}
+
+static int64_t f64_to_i64(double x) {
+    int neg = x < 0;
+    if (neg) x = -x;
+    double hi_d = x / 4294967296.0;
+    int32_t hi = (int32_t)hi_d;
+    double rem = x - (double)hi * 4294967296.0;
+    uint32_t lh = (uint32_t)(int32_t)(rem / 65536.0);
+    uint32_t ll = (uint32_t)(int32_t)(rem - (double)lh * 65536.0);
+    uint64_t v = ((uint64_t)(uint32_t)hi << 32) | ((uint64_t)lh << 16) | ll;
+    return neg ? -(int64_t)v : (int64_t)v;
+}
+
+static double i64_to_f64(int64_t v) {
+    int neg = v < 0;
+    uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
+    double r = (double)(uint32_t)(u >> 32) * 4294967296.0 +
+               (double)(uint32_t)u;
+    return neg ? -r : r;
 }
 
 /* ---- little float helpers (no libm in the SDK) ---- */
@@ -634,6 +706,38 @@ static wval_t call_func(uint32_t idx, const wval_t* args, uint32_t nargs) {
                 PUSH(v);
                 break;
             }
+            case 0x42: {                /* i64.const */
+                wval_t v;
+                v.l = rd_s64(&p);
+                PUSH(v);
+                break;
+            }
+            case 0x29: {                /* i64.load */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t a;
+                POP(a);
+                uint32_t addr = a.ui + off;
+                a.u = 0;
+                if (addr + 8 <= W_MEM) {
+                    a.h.lo = get32(wmem + addr);
+                    a.h.hi = get32(wmem + addr + 4);
+                }
+                PUSH(a);
+                break;
+            }
+            case 0x37: {                /* i64.store */
+                p++;
+                uint32_t off = rd_u32(&p);
+                wval_t val, a;
+                POP(val); POP(a);
+                uint32_t addr = a.ui + off;
+                if (addr + 8 <= W_MEM) {
+                    put32(wmem + addr, val.h.lo);
+                    put32(wmem + addr + 4, val.h.hi);
+                }
+                break;
+            }
             case 0x43: {                /* f32.const */
                 wval_t v;
                 v.u = get32(p);
@@ -860,6 +964,110 @@ static wval_t call_func(uint32_t idx, const wval_t* args, uint32_t nargs) {
                 POP(a);
                 a.u &= 0xFFFFFFFFu;
                 PUSH(a);
+                break;
+            }
+            case 0x50: {                /* i64.eqz */
+                wval_t a;
+                POP(a);
+                a.i = (a.u == 0);
+                PUSH(a);
+                break;
+            }
+            case 0x51: case 0x52: case 0x53: case 0x54:
+            case 0x55: case 0x56: case 0x57: case 0x58:
+            case 0x59: case 0x5A: {     /* i64 comparisons */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                int t = 0;
+                switch (op) {
+                    case 0x51: t = a.l == b.l; break;
+                    case 0x52: t = a.l != b.l; break;
+                    case 0x53: t = a.l <  b.l; break;
+                    case 0x54: t = a.u <  b.u; break;
+                    case 0x55: t = a.l >  b.l; break;
+                    case 0x56: t = a.u >  b.u; break;
+                    case 0x57: t = a.l <= b.l; break;
+                    case 0x58: t = a.u <= b.u; break;
+                    case 0x59: t = a.l >= b.l; break;
+                    default:   t = a.u >= b.u; break;
+                }
+                r.i = t;
+                PUSH(r);
+                break;
+            }
+            case 0x7C: case 0x7D: case 0x7E: case 0x7F:
+            case 0x80: case 0x81: case 0x82: case 0x83:
+            case 0x84: case 0x85: case 0x86: case 0x87:
+            case 0x88: case 0x89: case 0x8A: {   /* i64 arithmetic */
+                wval_t b, a, r;
+                POP(b); POP(a);
+                uint64_t s = b.u & 63;
+                switch (op) {
+                    case 0x7C: r.l = a.l + b.l; break;
+                    case 0x7D: r.l = a.l - b.l; break;
+                    case 0x7E: r.l = a.l * b.l; break;
+                    case 0x7F: r.l = s64_div(a.l, b.l); break;
+                    case 0x80: r.u = u64_div(a.u, b.u); break;
+                    case 0x81: r.l = s64_mod(a.l, b.l); break;
+                    case 0x82: r.u = u64_mod(a.u, b.u); break;
+                    case 0x83: r.u = a.u & b.u; break;
+                    case 0x84: r.u = a.u | b.u; break;
+                    case 0x85: r.u = a.u ^ b.u; break;
+                    case 0x86: r.u = a.u << s; break;
+                    case 0x87: r.l = a.l >> s; break;
+                    case 0x88: r.u = a.u >> s; break;
+                    case 0x89: r.u = s ? ((a.u << s) | (a.u >> (64 - s)))
+                                      : a.u; break;
+                    default:   r.u = s ? ((a.u >> s) | (a.u << (64 - s)))
+                                      : a.u; break;
+                }
+                PUSH(r);
+                break;
+            }
+            case 0xA7: {                /* i32.wrap_i64 */
+                wval_t a;
+                POP(a);
+                a.i = (int32_t)(a.u & 0xFFFFFFFFu);
+                PUSH(a);
+                break;
+            }
+            case 0xAC: case 0xAD: {     /* i64.extend_i32_s/u */
+                wval_t a;
+                POP(a);
+                a.l = (op == 0xAC) ? (int64_t)a.i : (int64_t)(uint64_t)a.ui;
+                PUSH(a);
+                break;
+            }
+            case 0xAE: case 0xAF: {     /* i64.trunc_f32_s/u */
+                wval_t a;
+                POP(a);
+                a.l = f64_to_i64((double)a.f);
+                PUSH(a);
+                break;
+            }
+            case 0xB0: case 0xB1: {     /* i64.trunc_f64_s/u */
+                wval_t a;
+                POP(a);
+                a.l = f64_to_i64(a.d);
+                PUSH(a);
+                break;
+            }
+            case 0xB4: case 0xB5: {     /* f32.convert_i64_s/u */
+                wval_t a, r;
+                POP(a);
+                r.f = (float)i64_to_f64(a.l);
+                PUSH(r);
+                break;
+            }
+            case 0xB9: case 0xBA: {     /* f64.convert_i64_s/u */
+                wval_t a, r;
+                POP(a);
+                r.d = i64_to_f64(a.l);
+                PUSH(r);
+                break;
+            }
+            case 0xBD: case 0xBF: {     /* i64.reinterpret_f64 / f64.reinterpret_i64 */
+                /* the value stack already holds the raw 64-bit pattern */
                 break;
             }
             default:

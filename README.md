@@ -230,23 +230,26 @@ python tools\test_mpkg.py     # 安装 → 运行 → 重启 → 列出/查看/�
 
 ### 仓库索引、依赖与校验
 
-`tools/mkrepo.py` 扫描目录里的 `.mpk` 生成文本索引 `MREPO1`(包名/版本/大小/整包 FNV-1a/前缀/依赖/文件名),索引头带对整个条目区的键控 FNV-1a(完整性校验,非密码学签名):
+`tools/mkrepo.py` 扫描目录里的 `.mpk` 生成文本索引 `MREPO2`(包名/版本/大小/整包 FNV-1a/前缀/依赖/文件名),版本取自文件名(`dep-1.2.mpk` → 1.2);索引头是整段条目区的 **HMAC-SHA256**(内置仓库密钥的对称完整性校验,不是公钥签名):
 
 ```powershell
-python tools\mkrepo.py build\repo\pkg build\repo\pkg\repo.idx app-1.0=dep-1.0
-python tools\test_repo.py    # 加载索引 → 搜索 → 按名安装(自动依赖)→ 拒绝篡改包
+python tools\mkrepo.py build\repo\pkg build\repo\pkg\repo.idx app=dep>=1.0
+python tools\test_repo.py    # 加载索引 → 搜索 → 依赖选最高版本 → 拒绝篡改
 ```
 
 ```text
-execmod 0 repo /lib/repo.idx   → MPKG-REPO-OK 3
-execmod 0 search               → app-1.0 1.0 / bad-1.0 1.0 / dep-1.0 1.0
-execmod 0 install app-1.0      → MPKG-OK dep-1.0 → MPKG-OK app-1.0 → MPKG-INSTALLED app-1.0
-execmod 0 install bad-1.0      → MPKG-CHECKSUM bad-1.0   (文件被改,校验不符)
+execmod 0 repo /lib/repo.idx   → MPKG-REPO-OK 5
+execmod 0 search               → dep 1.0 / dep 1.1 / app 1.0 ...
+execmod 0 install app          → MPKG-OK dep(1.1)→ MPKG-OK app → MPKG-INSTALLED app
+execmod 0 install needs-new    → MPKG-BAD: unsatisfied dep>=9.0
+execmod 0 install bad          → MPKG-CHECKSUM bad          (归档被改)
+execmod 0 repo /lib/repo-bad.idx → MPKG-BAD: repo format/signature (索引被改)
 ```
 
-- `install <name>` 与 `.mpk` 文件名区分:带 `.mpk` 走原来的直接安装,否则从索引解析并递归安装依赖(深度上限 8)。
-- 安装前校验整包大小与 FNV-1a;索引条目与归档都在索引所在目录下解析,因此 `-initrd` 的 `/lib/repo.idx` + `/lib/*.mpk` 可直接组成一个仓库。
-- 尚未实现:版本约束求解、多仓库合并、真实签名(PGP/minisign)。
+- 依赖语法:`name`、`name>=1.0`、`name>1.0`、`name<=1.0`、`name<1.0`、`name=1.0`;解析时在同名条目里选满足约束的**最高版本**。
+- 安装前校验整包大小与 FNV-1a;索引与归档都在索引所在目录下解析,`-initrd` 的 `/lib/repo.idx` + `/lib/*.mpk` 即可组成一个仓库,启动时自动尝试加载 `/lib/repo.idx`。
+- `install <name>` 与 `.mpk` 文件名区分:带 `.mpk` 走直接安装,否则走索引解析 + 递归依赖(深度上限 8)。
+- 尚未实现:复杂版本区间求解(交集/冲突回溯)、多仓库合并、公钥签名(Ed25519/minisign)。
 
 ## 应用集(真实 glibc coreutils 作为包)
 
@@ -270,15 +273,15 @@ exec uname -a
 `sdk/examples/wasm.c` 是用户态 WebAssembly 解释器,`tools/mkwasm.py` 生成一个 427 字节的测试模块:
 
 ```powershell
-python tools\test_wasm.py     # HELLO-WASM / LOOP-OK / FLOAT-OK / INDIRECT-OK / ALL-OK
+python tools\test_wasm.py     # HELLO-WASM / LOOP-OK / FLOAT-OK / INDIRECT-OK / I64-OK / ALL-OK
 ```
 
 - 段:type/import/function/**table**/memory/export/**elem**/code/data。
-- 指令:i32 算术/比较/移位/取余,`local.get/set/tee`,load/store(含 f32/f64),`call`、**`call_indirect`**(经 MVP 函数表)、`select`、`drop`。
+- 指令:i32/i64 算术/比较/移位/取余(含 64 位除法与取余的手写实现,避免 `-nostdlib` 下的 libgcc 辅助函数),`local.get/set/tee`,load/store(含 i64/f32/f64),`call`、**`call_indirect`**(经 MVP 函数表)、`select`、`drop`。
 - 控制流:**block/loop/if/else/br/br_if/br_table/return**;分支把值栈回退到帧入口高度(不跟踪块结果类型)。
-- 浮点:f32/f64 的 const/load/store、比较、abs/neg/ceil/floor/trunc/nearest/**sqrt**(牛顿迭代,不依赖 libm)、四则、min/max/copysign,以及 `i32.trunc_f*`、`f*.convert_i32`、promote/demote、reinterpret。
+- 浮点:f32/f64 的 const/load/store、比较、abs/neg/ceil/floor/trunc/nearest/**sqrt**(牛顿迭代,不依赖 libm)、四则、min/max/copysign,以及 `i32.trunc_f*`、`i64.trunc_f*`、`f*.convert_i32/i64`、`i32.wrap_i64`、`i64.extend_i32`、promote/demote、reinterpret。
 - 唯一导入 `wasi_snapshot_preview1.fd_write`,直接映射到 MuOS 的 `write`;单页 64KB 线性内存。
-- 尚未支持:i64、SIMD、bulk memory、多页内存增长、WASI 文件预打开、JIT。
+- 尚未支持:SIMD、bulk memory、多页内存增长、WASI 文件预打开、JIT。
 
 ## P5:设备内 tcc(在 MuOS 上编译 C)
 

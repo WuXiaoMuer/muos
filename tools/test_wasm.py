@@ -52,6 +52,7 @@ def main():
         "loop/br control flow": "LOOP-OK" in txt,
         "f32/f64 arithmetic": "FLOAT-OK" in txt,
         "call_indirect": "INDIRECT-OK" in txt,
+        "i64 arithmetic": "I64-OK" in txt,
         "all feature checks": "ALL-OK" in txt,
         "runtime completed": "WASM-OK" in txt,
         "clean exit": "[user] exit code=0" in txt,

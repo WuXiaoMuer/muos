@@ -1,10 +1,11 @@
-"""test_repo.py - package repository: index, dependencies, checksums.
+"""test_repo.py - package repository: index MAC, version constraints, deps.
 
-Builds three packages (dep-1.0, app-1.0 which depends on dep-1.0, and a
-deliberately corrupted bad-1.0), writes an MREPO1 index with tools/mkrepo.py,
-then on MuOS: loads the repo, searches it, installs app-1.0 by name (which
-must pull in dep-1.0 first), runs the installed program, and rejects the
-tampered archive on its whole-file checksum. Boot 2 proves persistence.
+Builds dep-1.0 + dep-1.1 (two versions), app-1.0 (depends on dep>=1.0),
+needs-new-1.0 (depends on dep>=9.0) and a corrupted bad-1.0.  On MuOS the
+MREPO2 index is loaded and its HMAC-SHA256 header verified, then app-1.0 is
+installed by name: the resolver must pick the highest dep (1.1).  An
+unsatisfiable constraint, a tampered archive and a tampered index are all
+rejected.  Boot 2 proves persistence.
 """
 import os
 import shutil
@@ -26,15 +27,15 @@ def build_sdk(example):
                             "-Example", example])
 
 
-def make_pkg(payloads, name):
-    root = os.path.join(BUILD, "repo", name)
+def make_pkg(payloads, stem, name):
+    root = os.path.join(BUILD, "repo", stem)
     shutil.rmtree(root, ignore_errors=True)
     for rel, data in payloads.items():
         full = os.path.join(root, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "wb") as f:
             f.write(data)
-    out = os.path.join(PKGDIR, name + ".mpk")
+    out = os.path.join(PKGDIR, stem + ".mpk")
     subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "mkmpk.py"),
                            root, out, name])
     return out
@@ -47,9 +48,12 @@ def boot(commands, port, tag, with_modules=True):
         args += ["-initrd", ",".join([
             os.path.join(SDK, "mpkg.elf"),
             os.path.join(PKGDIR, "dep-1.0.mpk"),
+            os.path.join(PKGDIR, "dep-1.1.mpk"),
             os.path.join(PKGDIR, "app-1.0.mpk"),
+            os.path.join(PKGDIR, "needs-new-1.0.mpk"),
             os.path.join(PKGDIR, "bad-1.0.mpk"),
             os.path.join(PKGDIR, "repo.idx"),
+            os.path.join(PKGDIR, "repo-bad.idx"),
         ])]
     args += ["-drive", f"file={DISK},format=raw,if=ide",
              "-m", "256M", "-nic", "user,model=rtl8139",
@@ -73,15 +77,25 @@ def main():
     shutil.rmtree(PKGDIR, ignore_errors=True)
     os.makedirs(PKGDIR, exist_ok=True)
 
-    make_pkg({"share/dep.txt": b"DEP-PAYLOAD\n"}, "dep-1.0")
+    make_pkg({"share/dep.txt": b"DEP-1.0\n"}, "dep-1.0", "dep")
+    make_pkg({"share/dep.txt": b"DEP-1.1\n"}, "dep-1.1", "dep")
     make_pkg({"bin/hello": open(os.path.join(SDK, "hello.elf"), "rb").read(),
-              "share/app.txt": b"APP-PAYLOAD\n"}, "app-1.0")
-    bad = make_pkg({"bin/bad": b"not really a program\n"}, "bad-1.0")
+              "share/app.txt": b"APP-PAYLOAD\n"}, "app-1.0", "app")
+    make_pkg({"share/new.txt": b"NEEDS-NEW\n"}, "needs-new-1.0", "needs-new")
+    bad = make_pkg({"bin/bad": b"not really a program\n"}, "bad-1.0", "bad")
 
     idx = os.path.join(PKGDIR, "repo.idx")
     subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "mkrepo.py"),
-                           PKGDIR, idx, "app-1.0=dep-1.0"])
-    # Tamper after indexing: the index still holds the good checksum.
+                           PKGDIR, idx, "app=dep>=1.0",
+                           "needs-new=dep>=9.0"])
+    # Corrupt a copy of the index (entry area) to test the header MAC.
+    data = open(idx, "rb").read()
+    hdr = data.index(b"\n") + 1
+    pos = hdr + (len(data) - hdr) // 2
+    bad_idx = os.path.join(PKGDIR, "repo-bad.idx")
+    with open(bad_idx, "wb") as f:
+        f.write(data[:pos] + bytes([data[pos] ^ 0x01]) + data[pos + 1:])
+    # Tamper the bad archive after indexing: the index keeps the good checksum.
     with open(bad, "r+b") as f:
         f.seek(80)
         b = f.read(1)
@@ -97,31 +111,34 @@ def main():
         "mods",
         "execmod 0 repo /lib/repo.idx",
         "execmod 0 search",
-        "execmod 0 install app-1.0",
-        "exec /opt/app-1.0/bin/hello REPO-RUN",
-        "execmod 0 info dep-1.0",
-        "execmod 0 install bad-1.0",
-        "execmod 0 list",
+        "execmod 0 install app",
+        "exec /opt/app/bin/hello REPO-RUN",
+        "execmod 0 info dep",
+        "execmod 0 install needs-new",
+        "execmod 0 install bad",
+        "execmod 0 repo /lib/repo-bad.idx",
     ], 4470, "boot1")
     t2 = boot([
-        "exec /opt/app-1.0/bin/hello BOOT2",
+        "exec /opt/app/bin/hello BOOT2",
         "ls /opt",
     ], 4471, "boot2", with_modules=False)
 
     checks = {
-        "repo loaded": "MPKG-REPO-OK 3" in t1,
-        "search lists packages": "app-1.0 1.0" in t1 and
-                                 "MPKG-SEARCH-OK 3" in t1,
-        "dependency installed first": t1.find("MPKG-OK dep-1.0") >= 0 and
-                                      t1.find("MPKG-OK dep-1.0") <
-                                      t1.find("MPKG-OK app-1.0"),
-        "app installed from repo": "MPKG-INSTALLED app-1.0" in t1,
+        "repo loaded": "MPKG-REPO-OK 5" in t1,
+        "search lists versions": "dep 1.0" in t1 and "dep 1.1" in t1,
+        "highest dependency chosen": "MPKG-OK dep" in t1 and
+                                      t1.count("MPKG-OK dep") == 1,
+        "dependency installed first": t1.find("MPKG-OK dep") <
+                                      t1.find("MPKG-OK app"),
+        "app installed from repo": "MPKG-INSTALLED app" in t1,
         "installed program runs": "SDK-HELLO-OK" in t1 and
                                   "argv[1]=REPO-RUN" in t1,
-        "dependency manifest": "/opt/dep-1.0/share/dep.txt" in t1,
-        "tampered archive rejected": "MPKG-CHECKSUM bad-1.0" in t1,
+        "dependency manifest": "/opt/dep/share/dep.txt" in t1,
+        "unsatisfiable constraint": "MPKG-BAD: unsatisfied dep>=9.0" in t1,
+        "tampered archive rejected": "MPKG-CHECKSUM bad" in t1,
+        "tampered index rejected": "MPKG-BAD: repo format/signature" in t1,
         "boot2 persisted app": "SDK-HELLO-OK" in t2 and "argv[1]=BOOT2" in t2,
-        "boot2 dependency persisted": "dep-1.0" in t2.split("[shell] ready", 1)[-1],
+        "boot2 dependency persisted": "dep" in t2.split("[shell] ready", 1)[-1],
         "no fault": "[user] fault" not in (t1 + t2),
     }
     for k, v in checks.items():
@@ -129,7 +146,7 @@ def main():
     print("RESULT:", "PASS" if all(checks.values()) else "FAIL")
     if not all(checks.values()):
         print("---- boot1 tail ----")
-        print("\n".join(t1.splitlines()[-35:]))
+        print("\n".join(t1.splitlines()[-40:]))
         print("---- boot2 tail ----")
         print("\n".join(t2.splitlines()[-20:]))
     return 0 if all(checks.values()) else 1

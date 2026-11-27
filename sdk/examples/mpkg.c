@@ -136,6 +136,197 @@ static unsigned parse_hex8(const char* s) {
     return v;
 }
 
+/* ---- SHA-256 + HMAC (index integrity MAC) ---- */
+
+typedef struct {
+    uint32_t h[8];
+    uint64_t len;
+    unsigned char buf[64];
+    uint32_t n;
+} sha256_ctx;
+
+static uint32_t rotr32(uint32_t x, int n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+static const uint32_t sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+    0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+};
+
+static void sha256_init(sha256_ctx* c) {
+    c->h[0] = 0x6a09e667; c->h[1] = 0xbb67ae85;
+    c->h[2] = 0x3c6ef372; c->h[3] = 0xa54ff53a;
+    c->h[4] = 0x510e527f; c->h[5] = 0x9b05688c;
+    c->h[6] = 0x1f83d9ab; c->h[7] = 0x5be0cd19;
+    c->len = 0;
+    c->n = 0;
+}
+
+static void sha256_block(sha256_ctx* c, const unsigned char* p) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
+               ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^
+                      (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^
+                      (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = c->h[0], b = c->h[1], cc = c->h[2], d = c->h[3];
+    uint32_t e = c->h[4], f = c->h[5], g = c->h[6], h = c->h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + s1 + ch + sha_k[i] + w[i];
+        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t mj = (a & b) ^ (a & cc) ^ (b & cc);
+        uint32_t t2 = s0 + mj;
+        h = g; g = f; f = e; e = d + t1;
+        d = cc; cc = b; b = a; a = t1 + t2;
+    }
+    c->h[0] += a; c->h[1] += b; c->h[2] += cc; c->h[3] += d;
+    c->h[4] += e; c->h[5] += f; c->h[6] += g; c->h[7] += h;
+}
+
+static void sha256_update(sha256_ctx* c, const void* data, unsigned len) {
+    const unsigned char* p = (const unsigned char*)data;
+    c->len += len;
+    while (len) {
+        unsigned take = 64 - c->n;
+        if (take > len) take = len;
+        for (unsigned i = 0; i < take; i++) c->buf[c->n + i] = p[i];
+        c->n += take;
+        p += take;
+        len -= take;
+        if (c->n == 64) { sha256_block(c, c->buf); c->n = 0; }
+    }
+}
+
+static void sha256_final(sha256_ctx* c, unsigned char out[32]) {
+    uint64_t bits = c->len * 8;
+    unsigned char pad[72];
+    unsigned padn = 0;
+    pad[padn++] = 0x80;
+    while ((c->n + padn) % 64 != 56) pad[padn++] = 0;
+    sha256_update(c, pad, padn);
+    unsigned char lenb[8];
+    for (int i = 0; i < 8; i++) lenb[i] = (unsigned char)(bits >> (56 - 8 * i));
+    sha256_update(c, lenb, 8);
+    for (int i = 0; i < 8; i++) {
+        out[i * 4] = (unsigned char)(c->h[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(c->h[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(c->h[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)c->h[i];
+    }
+}
+
+#define REPO_KEY "MUOS-REPO-KEY-V2"
+
+/* HMAC-SHA256 over the index entry lines (symmetric integrity MAC). */
+static void repo_mac(const void* msg, unsigned len, unsigned char out[32]) {
+    unsigned char k[64], ip[64], op[64];
+    unsigned kl = muos_strlen(REPO_KEY);
+    for (unsigned i = 0; i < 64; i++) k[i] = (i < kl) ? (unsigned char)REPO_KEY[i] : 0;
+    for (unsigned i = 0; i < 64; i++) {
+        ip[i] = (unsigned char)(k[i] ^ 0x36);
+        op[i] = (unsigned char)(k[i] ^ 0x5c);
+    }
+    sha256_ctx c;
+    unsigned char inner[32];
+    sha256_init(&c);
+    sha256_update(&c, ip, 64);
+    sha256_update(&c, msg, len);
+    sha256_final(&c, inner);
+    sha256_init(&c);
+    sha256_update(&c, op, 64);
+    sha256_update(&c, inner, 32);
+    sha256_final(&c, out);
+}
+
+static void hex32(const unsigned char* b, char out[65]) {
+    static const char* d = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[i * 2] = d[b[i] >> 4];
+        out[i * 2 + 1] = d[b[i] & 15];
+    }
+    out[64] = '\0';
+}
+
+/* ---- version helpers (N.N.N comparison and constraints) ---- */
+
+static void ver_parts(const char* s, unsigned* out, int* n) {
+    int k = 0;
+    while (*s && k < 4) {
+        unsigned v = 0;
+        while (*s >= '0' && *s <= '9') { v = v * 10 + (unsigned)(*s - '0'); s++; }
+        out[k++] = v;
+        if (*s == '.') s++;
+        else break;
+    }
+    for (int i = k; i < 4; i++) out[i] = 0;
+    *n = k;
+}
+
+static int ver_cmp(const char* a, const char* b) {
+    unsigned pa[4], pb[4];
+    int na, nb;
+    ver_parts(a, pa, &na);
+    ver_parts(b, pb, &nb);
+    for (int i = 0; i < 4; i++) {
+        if (pa[i] != pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static int ver_ok(const char* ver, const char* op, const char* want) {
+    if (!op[0]) return 1;
+    int c = ver_cmp(ver, want);
+    if (op[0] == '>' && op[1] == '=') return c >= 0;
+    if (op[0] == '<' && op[1] == '=') return c <= 0;
+    if (op[0] == '>') return c > 0;
+    if (op[0] == '<') return c < 0;
+    if (op[0] == '=') return c == 0;
+    return 1;
+}
+
+static void split_dep(const char* tok, char* name, char* op, char* want) {
+    unsigned i = 0;
+    while (tok[i] && tok[i] != '<' && tok[i] != '>' && tok[i] != '=') i++;
+    unsigned ni = i < 23 ? i : 23;
+    for (unsigned j = 0; j < ni; j++) name[j] = tok[j];
+    name[ni] = '\0';
+    unsigned j = i;
+    unsigned oi = 0;
+    if (tok[j] && (tok[j] == '<' || tok[j] == '>') && tok[j + 1] == '=') {
+        op[oi++] = tok[j++];
+        op[oi++] = '=';
+        j++;
+    } else if (tok[j]) {
+        op[oi++] = tok[j++];
+    }
+    op[oi] = '\0';
+    unsigned wi = 0;
+    while (tok[j] && wi < 15) want[wi++] = tok[j++];
+    want[wi] = '\0';
+}
+
 static int repo_field(char** pp, char* out, unsigned max) {
     char* p = *pp;
     while (*p == ' ' || *p == '\t') p++;
@@ -156,7 +347,7 @@ static int repo_load(const char* path) {
     int n = read_full(fd, iobuf, REPO_BUF - 1);
     muos_close(fd);
     if (n <= 8 || iobuf[0] != 'M' || iobuf[1] != 'R' || iobuf[2] != 'E' ||
-        iobuf[3] != 'P' || iobuf[4] != 'O' || iobuf[5] != '1' ||
+        iobuf[3] != 'P' || iobuf[4] != 'O' || iobuf[5] != '2' ||
         iobuf[6] != ' ')
         return -2;
     iobuf[n] = '\0';
@@ -165,18 +356,21 @@ static int repo_load(const char* path) {
     unsigned cnt = 0;
     while (*p >= '0' && *p <= '9') cnt = cnt * 10 + (unsigned)(*p++ - '0');
     while (*p == ' ') p++;
-    unsigned want = parse_hex8(p);
+    char want[65];
+    unsigned wi = 0;
+    while (wi < 64 && ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) {
+        want[wi++] = *p++;
+    }
+    want[wi] = '\0';
     while (*p && *p != '\n') p++;
     if (*p == '\n') p++;
 
-    /* keyed FNV-1a over the entry lines */
-    unsigned h = 2166136261u;
-    for (char* q = p; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
-    for (const char* k = "MUOS-REPO-V1"; *k; k++) {
-        h ^= (unsigned char)*k;
-        h *= 16777619u;
-    }
-    if (h != want) return -3;
+    /* HMAC-SHA256 over the entry lines */
+    unsigned char mac[32];
+    char mac_hex[65];
+    repo_mac(p, muos_strlen(p), mac);
+    hex32(mac, mac_hex);
+    if (wi != 64 || !str_eq(mac_hex, want)) return -3;
 
     /* index directory: every archive is resolved relative to it */
     unsigned dn = muos_strlen(path);
@@ -212,10 +406,16 @@ static int repo_load(const char* path) {
     return (int)repo_n;
 }
 
-static int repo_find(const char* name) {
-    for (unsigned i = 0; i < repo_n; i++)
-        if (str_eq(repo[i].name, name)) return (int)i;
-    return -1;
+/* Pick the highest installed-index version of `name` satisfying op/want. */
+static int repo_best(const char* name, const char* op, const char* want) {
+    int best = -1;
+    for (unsigned i = 0; i < repo_n; i++) {
+        if (!str_eq(repo[i].name, name)) continue;
+        if (!ver_ok(repo[i].ver, op, want)) continue;
+        if (best < 0 || ver_cmp(repo[i].ver, repo[best].ver) > 0)
+            best = (int)i;
+    }
+    return best;
 }
 
 static int check_archive(const char* path, unsigned size, unsigned fnv) {
@@ -231,11 +431,14 @@ static int check_archive(const char* path, unsigned size, unsigned fnv) {
     return (total == size && h == fnv) ? 0 : -2;
 }
 
-static int install_name(const char* name, const char* root, int depth) {
-    int i = repo_find(name);
+static int install_name(const char* name, const char* op, const char* want,
+                        const char* root, int depth) {
+    int i = repo_best(name, op, want);
     if (i < 0) {
-        muos_puts("MPKG-BAD: no package ");
+        muos_puts("MPKG-BAD: unsatisfied ");
         muos_puts(name);
+        muos_puts(op);
+        muos_puts(want);
         muos_puts("\n");
         return 1;
     }
@@ -253,12 +456,16 @@ static int install_name(const char* name, const char* root, int depth) {
         unsigned start = 0;
         for (unsigned k = 0; ; k++) {
             if (deps[k] == ',' || deps[k] == '\0') {
-                char one[32];
+                char one[32], dname[24], dop[3], dwant[16];
                 unsigned len = k - start;
                 if (len >= sizeof(one)) len = sizeof(one) - 1;
                 for (unsigned j = 0; j < len; j++) one[j] = deps[start + j];
                 one[len] = '\0';
-                if (len && install_name(one, root, depth + 1)) return 1;
+                if (len) {
+                    split_dep(one, dname, dop, dwant);
+                    if (install_name(dname, dop, dwant, root, depth + 1))
+                        return 1;
+                }
                 if (!deps[k]) break;
                 start = k + 1;
             }
@@ -551,7 +758,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (unsigned i = 0; i < REPO_MAX; i++) repo_visited[i] = 0;
-        return install_name(argv[2], argc > 3 ? argv[3] : "", 0);
+        return install_name(argv[2], "", "", argc > 3 ? argv[3] : "", 0);
     }
     if (str_eq(cmd, "list")) {
         return list_pkgs(argc > 2 ? argv[2] : "");

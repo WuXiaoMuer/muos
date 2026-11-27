@@ -51,6 +51,10 @@ def i32(v):
     return bytes([0x41]) + sleb(v)
 
 
+def i64(v):
+    return bytes([0x42]) + sleb(v)
+
+
 def f32(v):
     return bytes([0x43]) + struct.pack("<f", v)
 
@@ -79,13 +83,14 @@ def fbody(code, locals_=()):
     return uleb(len(payload)) + payload
 
 
-HELLO, LOOP, FLT, IND, ALL = 16, 32, 48, 64, 80
+HELLO, LOOP, FLT, IND, ALL, I64S = 16, 32, 48, 64, 80, 96
 STRINGS = {
     HELLO: b"HELLO-WASM\n",
     LOOP: b"LOOP-OK\n",
     FLT: b"FLOAT-OK\n",
     IND: b"INDIRECT-OK\n",
     ALL: b"ALL-OK\n",
+    I64S: b"I64-OK\n",
 }
 
 
@@ -155,6 +160,15 @@ def build():
     start += i32(11) + bytes([0x46])
     start += bytes([0x04, 0x40])
     start += print_str(IND, 12)
+    start += bytes([0x0B])
+
+    # i64: 1 << 42 == 4398046511104, and i32.wrap_i64(2^32 + 7) == 7
+    start += i64(1) + i64(42) + bytes([0x86])
+    start += i64(4398046511104) + bytes([0x51])
+    start += i64(4294967303) + bytes([0xA7]) + i32(7) + bytes([0x46])
+    start += bytes([0x71])
+    start += bytes([0x04, 0x40])
+    start += print_str(I64S, 7)
     start += bytes([0x0B])
 
     start += print_str(ALL, 7)
