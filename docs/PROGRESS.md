@@ -180,6 +180,13 @@ RESULT: PASS
 - **仓库 MREPO2**:索引头由键控 FNV 升级为 **HMAC-SHA256**(mpkg 内置 SHA-256/HMAC,与 `mkrepo.py` 对拍);版本从文件名提取,依赖支持 `>= > <= < =` 约束并选最高满足版本;新增 `unsatisfied`/索引篡改拒绝路径。`test_repo.py` 13 项 PASS(含最高版本选择 dep 1.1、无解约束、篡改索引)。
 - **WASM i64**:新增 i64.const/load/store、i64 比较与算术、`i32.wrap_i64`、`i64.extend_i32`、i64↔f32/f64 转换;64 位除余与浮点转换改用本机实现,消除 `__divdi3/__umoddi3/__fixdfdi` 依赖。`test_wasm.py` 11 项 PASS(新增 `I64-OK`)。
 
+### 4H. 仓库公钥签名(同日)
+
+- `tools/repo_sign.py`:RSA-2048 + SHA-256(PKCS#1 v1.5)签名 MREPO2 条目行,输出 `MREPO3 <count> <sig>`;演示私钥 `tools/repo_demo_key.json` 随仓库提交(仅测试用途),对应模数以 `RSA_PUB_N_HEX` 编译进 `mpkg`,篡改索引无法用自造密钥重签。
+- `mpkg` 新增 SHA-256(上一轮已有)与 2048 位 Montgomery 模幂验签:64 limb、CIOS 乘法、`e=65537` 16 次平方 + 1 次乘;`R2` 由 4096 次模加倍现算;兼容 MREPO2 HMAC 索引。
+- `MODULE_MAX` 8→12(测试需要 9 个 `-initrd` 模块)。
+- `test_repo.py` 14 项 PASS:签名索引加载、HMAC 索引兼容、篡改索引验签失败、同前依赖/版本/归档校验。
+
 ---
 
 ## 5. 与「Linux 级别」的距离(估算,按三层)
@@ -188,7 +195,7 @@ RESULT: PASS
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
 | **内核功能对齐** | ~25% | 有抢占调度、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、XMM 上下文切换、权限/能力模型 |
-| **生态对齐** | ~18% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/HMAC 校验)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、公钥签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
+| **生态对齐** | ~19% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/**RSA-2048 验签**)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、密钥轮换/吊销与每包签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
 

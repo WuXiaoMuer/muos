@@ -327,6 +327,182 @@ static void split_dep(const char* tok, char* name, char* op, char* want) {
     want[wi] = '\0';
 }
 
+/* ---- RSA-2048 signature verification (PKCS#1 v1.5, SHA-256) ----
+ * The repository public modulus is compiled in, so tampering with the index
+ * cannot be re-signed with an attacker key.  Moderately-sized bignum with
+ * Montgomery reduction; e is fixed at 65537, so verification is 16 squarings
+ * plus one multiply.  tools/repo_sign.py produces MREPO3 indexes. */
+
+#define RSA_LIMBS 64
+#define RSA_BYTES 256
+
+typedef struct { uint32_t v[RSA_LIMBS]; } bn_t;
+
+static bn_t rsa_n;
+static uint32_t rsa_n0inv;
+
+/* DEMO/TEST key: tools/repo_demo_key.json holds the matching private key. */
+static const char RSA_PUB_N_HEX[] =
+    "d72bdf58f69082330613aa575147836998406156c25adfb7f85ec6b2d3daaa9a9335465306f145b03895b87b00dd303d70854bcc26213368b62d43ce80fd0e7d6b8084b81d334f42fdf095f0edde73dff7b8d54f71c8e02b4e65abb42afa051e224a9368b439f46b7495b325a06408828d8be6eb1105d709f41f7ae85de2e70a8083c82c8d142bdf8a55aee4957001f3132bcbd8c7243b4f5919748c37c70138a0a90a78b14ccef560c5c7494fdfd21a00243589c8b9d05c16dac54ad8c0fa2748997ab8ce0bdbf11c20ed622d985f0b77782949e4e8c0eeb6ddbe5e02a14117104c88c6529fa321a2718909e978d607310439c5beda8855e4cb184712ff0d79";
+
+static int hexval_c(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int hex_to_bytes(const char* s, unsigned nchars, unsigned char* out) {
+    if (nchars % 2) return -1;
+    for (unsigned i = 0; i < nchars / 2; i++) {
+        int hi = hexval_c(s[i * 2]);
+        int lo = hexval_c(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return (int)(nchars / 2);
+}
+
+static void bn_zero(bn_t* r) {
+    for (int i = 0; i < RSA_LIMBS; i++) r->v[i] = 0;
+}
+
+static void bn_from_be(bn_t* r, const unsigned char* b, unsigned nbytes) {
+    bn_zero(r);
+    for (unsigned i = 0; i < nbytes; i++) {
+        unsigned bit = (nbytes - 1 - i) * 8;
+        r->v[bit / 32] |= (uint32_t)b[i] << (bit % 32);
+    }
+}
+
+static void bn_to_be(const bn_t* a, unsigned char* out, unsigned nbytes) {
+    for (unsigned i = 0; i < nbytes; i++) {
+        unsigned bit = (nbytes - 1 - i) * 8;
+        out[i] = (unsigned char)(a->v[bit / 32] >> (bit % 32));
+    }
+}
+
+static int bn_cmp(const bn_t* a, const bn_t* b) {
+    for (int i = RSA_LIMBS - 1; i >= 0; i--)
+        if (a->v[i] != b->v[i]) return a->v[i] < b->v[i] ? -1 : 1;
+    return 0;
+}
+
+static void bn_sub_in(bn_t* a, const bn_t* b) {
+    uint32_t borrow = 0;
+    for (int i = 0; i < RSA_LIMBS; i++) {
+        uint64_t d = (uint64_t)a->v[i] - b->v[i] - borrow;
+        a->v[i] = (uint32_t)d;
+        borrow = (uint32_t)(d >> 32) & 1;
+    }
+}
+
+static void bn_double_mod(bn_t* r) {
+    uint32_t h = 0;
+    for (int i = 0; i < RSA_LIMBS; i++) {
+        uint32_t nv = (r->v[i] << 1) | h;
+        h = r->v[i] >> 31;
+        r->v[i] = nv;
+    }
+    if (h) {
+        uint32_t borrow = 0;
+        for (int i = 0; i < RSA_LIMBS; i++) {
+            uint64_t d = (uint64_t)r->v[i] - rsa_n.v[i] - borrow;
+            r->v[i] = (uint32_t)d;
+            borrow = (uint32_t)(d >> 32) & 1;
+        }
+    } else if (bn_cmp(r, &rsa_n) >= 0) {
+        bn_sub_in(r, &rsa_n);
+    }
+}
+
+static uint32_t inv32(uint32_t a) {
+    uint32_t x = 1;
+    for (int i = 0; i < 5; i++) x *= 2u - a * x;
+    return x;
+}
+
+/* CIOS Montgomery multiplication: r = a*b*R^-1 mod n. */
+static void mont_mul(const bn_t* a, const bn_t* b, bn_t* r) {
+    uint32_t t[RSA_LIMBS + 2];
+    for (int i = 0; i <= RSA_LIMBS + 1; i++) t[i] = 0;
+    for (int i = 0; i < RSA_LIMBS; i++) {
+        uint64_t c = 0;
+        for (int j = 0; j < RSA_LIMBS; j++) {
+            c += (uint64_t)a->v[j] * b->v[i] + t[j];
+            t[j] = (uint32_t)c;
+            c >>= 32;
+        }
+        c += t[RSA_LIMBS];
+        t[RSA_LIMBS] = (uint32_t)c;
+        t[RSA_LIMBS + 1] = (uint32_t)(c >> 32);
+        uint32_t m = (uint32_t)(t[0] * rsa_n0inv);
+        c = ((uint64_t)m * rsa_n.v[0] + t[0]) >> 32;
+        for (int j = 1; j < RSA_LIMBS; j++) {
+            c += (uint64_t)m * rsa_n.v[j] + t[j];
+            t[j - 1] = (uint32_t)c;
+            c >>= 32;
+        }
+        c += t[RSA_LIMBS];
+        t[RSA_LIMBS - 1] = (uint32_t)c;
+        t[RSA_LIMBS] = t[RSA_LIMBS + 1] + (uint32_t)(c >> 32);
+    }
+    for (int i = 0; i < RSA_LIMBS; i++) r->v[i] = t[i];
+    if (t[RSA_LIMBS] || bn_cmp(r, &rsa_n) >= 0) bn_sub_in(r, &rsa_n);
+}
+
+static int rsa_verify(const unsigned char* msg, unsigned mlen,
+                      const unsigned char* sig) {
+    unsigned char nbuf[RSA_BYTES];
+    if (hex_to_bytes(RSA_PUB_N_HEX, 512, nbuf) != RSA_BYTES) return -1;
+    bn_from_be(&rsa_n, nbuf, RSA_BYTES);
+    if (!(rsa_n.v[0] & 1)) return -1;
+    rsa_n0inv = 0u - inv32(rsa_n.v[0]);
+
+    bn_t s;
+    bn_from_be(&s, sig, RSA_BYTES);
+    if (bn_cmp(&s, &rsa_n) >= 0) return -1;
+
+    bn_t r2;
+    bn_zero(&r2);
+    r2.v[0] = 1;
+    for (int i = 0; i < 2 * RSA_LIMBS * 32; i++) bn_double_mod(&r2);
+
+    bn_t sm, z, one;
+    mont_mul(&s, &r2, &sm);
+    z = sm;
+    for (int i = 0; i < 16; i++) mont_mul(&z, &z, &z);
+    mont_mul(&z, &sm, &z);          /* s^65537 in Montgomery form */
+    bn_zero(&one);
+    one.v[0] = 1;
+    mont_mul(&z, &one, &z);         /* leave Montgomery domain */
+
+    unsigned char got[RSA_BYTES];
+    bn_to_be(&z, got, RSA_BYTES);
+
+    unsigned char h[32];
+    sha256_ctx c;
+    sha256_init(&c);
+    sha256_update(&c, msg, mlen);
+    sha256_final(&c, h);
+
+    static const unsigned char di[19] = {
+        0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+        0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+    };
+    unsigned char em[RSA_BYTES];
+    unsigned ps = RSA_BYTES - 3 - 19 - 32;
+    em[0] = 0x00;
+    em[1] = 0x01;
+    for (unsigned i = 0; i < ps; i++) em[2 + i] = 0xFF;
+    em[2 + ps] = 0x00;
+    for (unsigned i = 0; i < 19; i++) em[3 + ps + i] = di[i];
+    for (unsigned i = 0; i < 32; i++) em[22 + ps + i] = h[i];
+    for (unsigned i = 0; i < RSA_BYTES; i++)
+        if (got[i] != em[i]) return -2;
+    return 0;
+}
+
 static int repo_field(char** pp, char* out, unsigned max) {
     char* p = *pp;
     while (*p == ' ' || *p == '\t') p++;
@@ -347,8 +523,8 @@ static int repo_load(const char* path) {
     int n = read_full(fd, iobuf, REPO_BUF - 1);
     muos_close(fd);
     if (n <= 8 || iobuf[0] != 'M' || iobuf[1] != 'R' || iobuf[2] != 'E' ||
-        iobuf[3] != 'P' || iobuf[4] != 'O' || iobuf[5] != '2' ||
-        iobuf[6] != ' ')
+        iobuf[3] != 'P' || iobuf[4] != 'O' ||
+        (iobuf[5] != '2' && iobuf[5] != '3') || iobuf[6] != ' ')
         return -2;
     iobuf[n] = '\0';
 
@@ -356,21 +532,27 @@ static int repo_load(const char* path) {
     unsigned cnt = 0;
     while (*p >= '0' && *p <= '9') cnt = cnt * 10 + (unsigned)(*p++ - '0');
     while (*p == ' ') p++;
-    char want[65];
-    unsigned wi = 0;
-    while (wi < 64 && ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) {
-        want[wi++] = *p++;
-    }
-    want[wi] = '\0';
+    char tok[513];
+    unsigned ti = 0;
+    while (*p && *p != ' ' && *p != '\n' && ti < 512) tok[ti++] = *p++;
+    tok[ti] = '\0';
     while (*p && *p != '\n') p++;
     if (*p == '\n') p++;
 
-    /* HMAC-SHA256 over the entry lines */
-    unsigned char mac[32];
-    char mac_hex[65];
-    repo_mac(p, muos_strlen(p), mac);
-    hex32(mac, mac_hex);
-    if (wi != 64 || !str_eq(mac_hex, want)) return -3;
+    if (iobuf[5] == '2') {
+        /* HMAC-SHA256 over the entry lines */
+        unsigned char mac[32];
+        char mac_hex[65];
+        repo_mac(p, muos_strlen(p), mac);
+        hex32(mac, mac_hex);
+        if (ti != 64 || !str_eq(mac_hex, tok)) return -3;
+    } else {
+        /* RSA-2048 PKCS#1 v1.5 signature over the entry lines */
+        unsigned char sig[RSA_BYTES];
+        if (hex_to_bytes(tok, ti, sig) != RSA_BYTES) return -3;
+        if (rsa_verify((const unsigned char*)p, muos_strlen(p), sig) != 0)
+            return -3;
+    }
 
     /* index directory: every archive is resolved relative to it */
     unsigned dn = muos_strlen(path);

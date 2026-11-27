@@ -65,7 +65,7 @@ muos/
 │                    make_fs_images.py、test_fs_read.py、test_realso.py、
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
 │                    test_apps.py、test_wasm.py、test_tcc.py、test_tcc_ext.py、
-│                    test_repo.py、mkrepo.py、
+│                    test_repo.py、mkrepo.py、repo_sign.py、repo_demo_key.json、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_uefi.py、test_usb.py)
 ├── make_iso.py      Python + pycdlib 自制可启动 ISO(位于 tools\make_iso.py)
@@ -230,15 +230,16 @@ python tools\test_mpkg.py     # 安装 → 运行 → 重启 → 列出/查看/�
 
 ### 仓库索引、依赖与校验
 
-`tools/mkrepo.py` 扫描目录里的 `.mpk` 生成文本索引 `MREPO2`(包名/版本/大小/整包 FNV-1a/前缀/依赖/文件名),版本取自文件名(`dep-1.2.mpk` → 1.2);索引头是整段条目区的 **HMAC-SHA256**(内置仓库密钥的对称完整性校验,不是公钥签名):
+`tools/mkrepo.py` 扫描目录里的 `.mpk` 生成文本索引 `MREPO2`(包名/版本/大小/整包 FNV-1a/前缀/依赖/文件名),版本取自文件名(`dep-1.2.mpk` → 1.2);`tools/repo_sign.py` 再用 **RSA-2048 + SHA-256(PKCS#1 v1.5)** 签名,输出 `MREPO3`:
 
 ```powershell
 python tools\mkrepo.py build\repo\pkg build\repo\pkg\repo.idx app=dep>=1.0
-python tools\test_repo.py    # 加载索引 → 搜索 → 依赖选最高版本 → 拒绝篡改
+python tools\repo_sign.py build\repo\pkg\repo.idx build\repo\pkg\repo.idx
+python tools\test_repo.py    # 验签 → 搜索 → 依赖选最高版本 → 拒绝篡改
 ```
 
 ```text
-execmod 0 repo /lib/repo.idx   → MPKG-REPO-OK 5
+execmod 0 repo /lib/repo.idx   → MPKG-REPO-OK 5   (RSA 验签通过)
 execmod 0 search               → dep 1.0 / dep 1.1 / app 1.0 ...
 execmod 0 install app          → MPKG-OK dep(1.1)→ MPKG-OK app → MPKG-INSTALLED app
 execmod 0 install needs-new    → MPKG-BAD: unsatisfied dep>=9.0
@@ -246,10 +247,12 @@ execmod 0 install bad          → MPKG-CHECKSUM bad          (归档被改)
 execmod 0 repo /lib/repo-bad.idx → MPKG-BAD: repo format/signature (索引被改)
 ```
 
+- **签名锚点**:公钥模数 `RSA_PUB_N_HEX` 编译进 `mpkg`,索引只携带签名,因此篡改者无法用自造密钥重新签名。`mpkg` 内置 SHA-256 与 Montgomery 乘法的 2048 位模幂(`e=65537`,16 次平方 + 1 次乘)完成验签。
+- **演示密钥**:`tools/repo_demo_key.json` 是随仓库提交的**测试专用**私钥(便于复现测试,绝不可用于真实环境);部署时用 `repo_sign.py <in> <out> <your-key.json>` 签名并把新模数写进 `RSA_PUB_N_HEX` 后重编 `mpkg`。
 - 依赖语法:`name`、`name>=1.0`、`name>1.0`、`name<=1.0`、`name<1.0`、`name=1.0`;解析时在同名条目里选满足约束的**最高版本**。
-- 安装前校验整包大小与 FNV-1a;索引与归档都在索引所在目录下解析,`-initrd` 的 `/lib/repo.idx` + `/lib/*.mpk` 即可组成一个仓库,启动时自动尝试加载 `/lib/repo.idx`。
 - `install <name>` 与 `.mpk` 文件名区分:带 `.mpk` 走直接安装,否则走索引解析 + 递归依赖(深度上限 8)。
-- 尚未实现:复杂版本区间求解(交集/冲突回溯)、多仓库合并、公钥签名(Ed25519/minisign)。
+- 安装前校验整包大小与 FNV-1a;索引与归档都在索引所在目录下解析,`-initrd` 的 `/lib/repo.idx` + `/lib/*.mpk` 即可组成一个仓库,启动时自动尝试加载 `/lib/repo.idx`。`MREPO2`(HMAC-SHA256)仍兼容。
+- 尚未实现:复杂版本区间求解(交集/冲突回溯)、多仓库合并/优先级、密钥轮换与吊销、对每个 `.mpk` 单独签名(当前签名覆盖索引条目,归档仍由索引里的 FNV 校验)。
 
 ## 应用集(真实 glibc coreutils 作为包)
 

@@ -2,10 +2,11 @@
 
 Builds dep-1.0 + dep-1.1 (two versions), app-1.0 (depends on dep>=1.0),
 needs-new-1.0 (depends on dep>=9.0) and a corrupted bad-1.0.  On MuOS the
-MREPO2 index is loaded and its HMAC-SHA256 header verified, then app-1.0 is
-installed by name: the resolver must pick the highest dep (1.1).  An
-unsatisfiable constraint, a tampered archive and a tampered index are all
-rejected.  Boot 2 proves persistence.
+RSA-2048 signed MREPO3 index is verified against the modulus compiled into
+mpkg, then app-1.0 is installed by name: the resolver must pick the highest
+dep (1.1).  An unsigned HMAC (MREPO2) index still loads; an unsatisfiable
+constraint, a tampered archive and a tampered index are all rejected.
+Boot 2 proves persistence.
 """
 import os
 import shutil
@@ -53,6 +54,7 @@ def boot(commands, port, tag, with_modules=True):
             os.path.join(PKGDIR, "needs-new-1.0.mpk"),
             os.path.join(PKGDIR, "bad-1.0.mpk"),
             os.path.join(PKGDIR, "repo.idx"),
+            os.path.join(PKGDIR, "repo-hmac.idx"),
             os.path.join(PKGDIR, "repo-bad.idx"),
         ])]
     args += ["-drive", f"file={DISK},format=raw,if=ide",
@@ -88,7 +90,16 @@ def main():
     subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "mkrepo.py"),
                            PKGDIR, idx, "app=dep>=1.0",
                            "needs-new=dep>=9.0"])
-    # Corrupt a copy of the index (entry area) to test the header MAC.
+    # Keep the unsigned HMAC index, then sign a copy with RSA-2048 (MREPO3).
+    hmac_idx = os.path.join(PKGDIR, "repo-hmac.idx")
+    shutil.copyfile(idx, hmac_idx)
+    signed = os.path.join(PKGDIR, "repo-signed.idx")
+    subprocess.check_call([sys.executable,
+                           os.path.join(ROOT, "tools", "repo_sign.py"),
+                           idx, signed])
+    os.replace(signed, idx)
+    assert open(idx, "rb").read().startswith(b"MREPO3 ")
+    # Corrupt a copy of the signed index (entry area): RSA verify must fail.
     data = open(idx, "rb").read()
     hdr = data.index(b"\n") + 1
     pos = hdr + (len(data) - hdr) // 2
@@ -116,6 +127,7 @@ def main():
         "execmod 0 info dep",
         "execmod 0 install needs-new",
         "execmod 0 install bad",
+        "execmod 0 repo /lib/repo-hmac.idx",
         "execmod 0 repo /lib/repo-bad.idx",
     ], 4470, "boot1")
     t2 = boot([
@@ -125,6 +137,7 @@ def main():
 
     checks = {
         "repo loaded": "MPKG-REPO-OK 5" in t1,
+        "RSA-signed index loads": t1.count("MPKG-REPO-OK 5") >= 2,
         "search lists versions": "dep 1.0" in t1 and "dep 1.1" in t1,
         "highest dependency chosen": "MPKG-OK dep" in t1 and
                                       t1.count("MPKG-OK dep") == 1,
