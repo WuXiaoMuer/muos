@@ -173,6 +173,61 @@
 - Win32 子系统进程模型(csrss/服务于窗口的形态简化为单内核模块)
 - 关键 DLL 子集:kernel32(进程/内存/文件)、user32/gdi32(接 win7.c 桌面)——工作量按 wine/reactos 经验是 Linux ABI 的一个数量级以上
 
+## P6–P10 完善路线(2026-12 规划)
+
+定位:MuOS 已能运行真实 glibc 二进制、带包管理与设备内工具链。"完善"按三层推进:**正确性与地基 → 真实软件兼容面 → 设备/桌面生态**,最后补安全与工程化。每项都给出可验证的验收条件。
+
+### P6 内核正确性与存储地基(最高优先)
+
+- [x] **FPU/SIMD 每进程上下文**:`fxsave/fxrstor` 512B 保存区(16B 对齐)、首次运行默认 FCW=0x37F/MXCSR=0x1F80、exec 不重置;验收:父子进程各跑 SSE 循环并被 100Hz 抢占交错,结果仍精确(`run sse` → `SSE-OK`,关闭 fxsave 时同一测试变 `SSE-BAD`)。
+- [ ] **多核与外设中断**:PIC → I/O APIC 路由、每 CPU 运行队列与负载均衡、自旋锁/preempt 临界区审计、内核堆加锁;验收:`-smp 2` 下两 CPU 都跑用户进程,90 项自检 + 网络回归通过。
+- [ ] **统一块层 + 页缓存**:4KB buffer cache、脏页延迟回写、预读;FAT32/ext2/MuFS 共用;简单 IO 调度(电梯/合并);验收:`dd` 大文件读写吞吐提升且断电前 `sync` 语义正确。
+- [ ] **VFS 抽象**:inode/dentry、符号链接/硬链接、mount 表、`file_operations` 多态;tmpfs/devtmpfs;验收:`ln -s`/`ln`/`mount` 语义、BusyBox 相关 applet 通过。
+- [ ] **内存完备**:PAE + NX(W^X)、OOM 回收策略、mmap 回写一致性、栈 guard page;验收:JIT/WASM 代码页可写不可执行切换、OOM 下不 panic。
+
+### P7 真实软件兼容面
+
+- [ ] **多线程 glibc**:`libpthread` 的 mutex/cond/join、动态 TLS、信号栈切换;验收:一个 i386 多线程测试程序稳定跑完。
+- [ ] **dlopen/IFUNC**:`ld.so` 对共享对象的完整路径,用 tcc `-shared` 产 `.so` 做插件测试。
+- [ ] **进程会话/终端**:tty/termios/控制终端、进程组与会话、作业控制(shell `&`/`fg`/`bg`)。
+- [ ] **新 syscall 面**:`epoll`、`inotify`、`eventfd`、`timerfd`、`signalfd`、`sendmsg/recvmsg`、`getaddrinfo`。
+- [ ] **更多文件系统**:ext4(只读起步)、ISO9660、procfs 可写项。
+- 验收:Debian coreutils 全量 + 多线程程序 + dlopen 插件 + `wget` 走 DNS。
+
+### P8 网络与设备
+
+- [ ] **TCP 完整状态机**:RTT 估计/重传/窗口/半关闭/`TIME_WAIT`;DNS 解析器;DHCP 续租;loopback。
+- [ ] **驱动模型**:PCI 枚举 + 驱动注册表;virtio-blk、AHCI、USB 存储;验收:挂载并读写虚拟磁盘。
+- [ ] **显示/输入**:framebuffer console、多分辨率、输入设备扩展;验收:VBE 下文本控制台可滚动。
+
+### P9 桌面与应用生态
+
+- [ ] **桌面**:合成器、字体、终端模拟器、文件管理器、桌面会话启动。
+- [ ] **WASM/tcc**:SIMD/JIT、WASI 文件预打开;tcc 完整头文件与多文件(已起步)。
+- [ ] **仓库工程化**:每包独立签名、密钥轮换/吊销、多仓库优先级、CI 构建与镜像产物。
+
+### P10 安全与可维护性
+
+- [ ] setuid exec、capabilities、umask 落盘、审计日志。
+- [ ] 内核加固:stack canary、只读内核段、SMAP、加强 ASLR。
+- [ ] 测试基建:QEMU 矩阵(BIOS/UEFI/SMP/2–3GB)、syscall fuzz、故障注入、覆盖率统计。
+- [ ] 文档:架构手册、驱动移植指南、发布与回滚流程。
+
+### 明确不做/降级
+
+- Win32/NT 子系统:保持阶段 5 远景,不排期。
+- x86_64 重写:现有 i386 ABI 是最大兼容性资产,暂不迁移。
+- 真实 GPU 驱动:保留 VBE framebuffer 与软件合成。
+
+### 推荐执行顺序
+
+1. P6-1 XMM 上下文(正确性隐患,改动小)
+2. P6-2 锁/IOAPIC 多核
+3. P6-3 块层/页缓存 → P6-4 VFS
+4. P7-1 多线程 glibc → P7-2 dlopen
+5. P8-1 TCP 完整化 → P8-2 存储驱动
+6. P9 桌面/生态 → P10 安全与工程化
+
 ## 附:近期工程债(不阻塞主线)
 
 - [x] fs 短写告警:`fs_write_at` 按 `FS_MAX_SIZE`(3MB)截断并返回实际写入量,`write(2)` 原样返回该短计数(不谎报全量成功);`run append` 用 3MB+4KB 写入验证返回 3145728 且 `stat` 大小同步

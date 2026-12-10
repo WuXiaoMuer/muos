@@ -100,6 +100,12 @@ typedef struct {
     uint32_t fs_sel, gs_sel;
     bool_t   has_ctx;
 
+    /* FPU/SIMD state: FXSAVE area (512B, must be 16-byte aligned). Saved on
+     * every context switch so SSE-using processes/threads cannot corrupt
+     * each other's XMM registers. */
+    uint8_t  fpu[512] __attribute__((aligned(16)));
+    bool_t   fpu_valid;
+
     /* Blocked wait bookkeeping (wait4/waitid/poll/sigsuspend). */
     proc_wait_t wait_kind;
     int32_t  wait_pid;

@@ -45,6 +45,11 @@ def qemu_path():
 
 class Shell:
     def __init__(self, qemu_args, log_path, port):
+        # TCG's default 1GB translation buffer can fail to commit on
+        # memory-constrained Windows hosts; 256MB is plenty for these tests.
+        # Tests that pass their own -accel keep it.
+        if "-accel" not in qemu_args:
+            qemu_args = [qemu_args[0], "-accel", "tcg,tb-size=256"] + qemu_args[1:]
         self.args = qemu_args
         self.log_path = log_path
         self.port = port

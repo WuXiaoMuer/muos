@@ -340,6 +340,8 @@ int proc_count(void) {
     return n;
 }
 
+static void proc_fpu_init(proc_t* p);
+
 proc_t* proc_alloc(const char* name, uint32_t ppid) {
     for (int i = 0; i < PROC_MAX; i++) {
         if (procs[i].used) continue;
@@ -355,6 +357,7 @@ proc_t* proc_alloc(const char* name, uint32_t ppid) {
         procs[i].gs_sel = 0x23;
         strncpy(procs[i].name, name ? name : "app", PROC_NAME_MAX - 1);
         strncpy(procs[i].cmdline, name ? name : "app", PROC_CMDLINE_MAX - 1);
+        proc_fpu_init(&procs[i]);
 
         void* ks = mm_alloc_pages(kernel_stack_pages());
         if (!ks) {
@@ -419,6 +422,23 @@ static proc_t* sched_pick_next(proc_t* cur) {
     return NULL;
 }
 
+static void proc_fpu_init(proc_t* p) {
+    uint8_t* f = p->fpu;
+    *(uint16_t*)(f + 0) = 0x037F;      /* default x87 control word */
+    *(uint32_t*)(f + 24) = 0x1F80;     /* default MXCSR (all exceptions masked) */
+    p->fpu_valid = true;
+}
+
+static void proc_fpu_save(proc_t* p) {
+    __asm__ volatile ("fxsave (%0)" :: "r"(p->fpu) : "memory");
+    p->fpu_valid = true;
+}
+
+static void proc_fpu_restore(proc_t* p) {
+    if (!p->fpu_valid) proc_fpu_init(p);
+    __asm__ volatile ("fxrstor (%0)" :: "r"(p->fpu) : "memory");
+}
+
 static void proc_save_ctx(proc_t* p, const registers_t* regs) {
     p->eip = regs->eip;
     p->esp = regs->useresp;
@@ -432,6 +452,7 @@ static void proc_save_ctx(proc_t* p, const registers_t* regs) {
     p->ebp = regs->ebp;
     p->fs_sel = regs->fs & 0xFFFF;
     p->gs_sel = regs->gs & 0xFFFF;
+    proc_fpu_save(p);
     p->has_ctx = true;
 }
 
@@ -449,6 +470,7 @@ static void sched_load(proc_t* p, registers_t* regs) {
     user_cwd_set(p->cwd);
     if (!p->is_thread) user_restore_brk_state(p->brk_base, p->brk_cur);
     gdt_set_user_tls(p->tls_base, p->tls_limit, p->tls_flags);
+    proc_fpu_restore(p);
     proc_set_current(p);
     p->state = PROC_RUNNING;
     user_set_active(true);

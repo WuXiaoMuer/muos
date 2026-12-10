@@ -25,7 +25,8 @@ def main():
     busybox = os.path.join(BUILD, "busybox")
     if os.path.exists(busybox):
         args += ["-initrd", busybox]
-    args += ["-m", "256M", "-nic", "user,model=rtl8139",
+    args += ["-accel", "tcg,tb-size=256",
+             "-m", "256M", "-nic", "user,model=rtl8139",
              "-display", "none", "-serial", f"file:{LOG}",
              "-qmp", "tcp:127.0.0.1:4455,server,nowait",
              "-no-reboot", "-no-shutdown"]

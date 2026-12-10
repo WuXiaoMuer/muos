@@ -85,6 +85,42 @@ static void thread_body(void* arg) {
 static volatile unsigned futex_word;
 static volatile int futex_wake_ret = -1;
 
+/* SSE context-switch probe: keeps xmm0/1/2 live across a sched_yield
+ * syscall, so the kernel must fxsave/fxrstor them on every switch.  Each
+ * child uses different constants; a leak from the sibling gives a wrong
+ * result.  child0: x = x*2+3 from 1 -> 4093; child1: x = x*3+1 from 2 ->
+ * 147622.  Both stay exactly representable in f32. */
+/* SSE context-switch probe: a long integer SIMD loop keeps xmm0/1/2 busy
+ * across several 100Hz preemptions (x = x*3+1 mod 2^32).  The sibling uses a
+ * different seed, so a missing fxsave/fxrstor changes the result. */
+__attribute__((target("sse2")))
+static unsigned sse_loop(unsigned seed, unsigned iters) {
+    unsigned out;
+    __asm__ volatile (
+        "movd %1, %%xmm0\n"
+        "movl $1, %%eax\n"
+        "movd %%eax, %%xmm2\n"
+        "movl %2, %%ecx\n"
+        "1:\n"
+        "movdqa %%xmm0, %%xmm1\n"
+        "pslld $1, %%xmm1\n"
+        "paddd %%xmm1, %%xmm0\n"
+        "paddd %%xmm2, %%xmm0\n"
+        "decl %%ecx\n"
+        "jnz 1b\n"
+        "movd %%xmm0, %0\n"
+        : "=r"(out)
+        : "r"(seed), "r"(iters)
+        : "eax", "ecx", "xmm0", "xmm1", "xmm2", "memory");
+    return out;
+}
+
+static unsigned sse_expected(unsigned seed, unsigned iters) {
+    unsigned x = seed;
+    for (unsigned i = 0; i < iters; i++) x = x * 3u + 1u;
+    return x;
+}
+
 /* AF_UNIX 8KB ring check uses two 2KB buffers outside the 8KB stack. */
 static unsigned char unix_big[2048];
 static unsigned char unix_big2[2048];
@@ -1581,6 +1617,31 @@ int main(int argc, char** argv) {
         muos_close(f2[0]); muos_close(f2[1]);
 
         muos_puts(ok ? "BLKPOLL-OK\n" : "BLKPOLL-BAD\n");
+        return 0;
+    }
+
+    if (argc > 1 && arg_is(argv[1], "sse")) {
+        /* Two children hammer XMM registers with sched_yield between runs;
+         * per-process fxsave/fxrstor must keep every result exact. */
+        for (int k = 0; k < 2; k++) {
+            int pid = muos_fork();
+            if (pid == 0) {
+                unsigned seed = k ? 7u : 1u;
+                unsigned n = 50000000u;
+                unsigned want = sse_expected(seed, n);
+                int bad = 0;
+                for (int i = 0; i < 3; i++)
+                    if (sse_loop(seed, n) != want) bad = 1;
+                muos_exit(bad ? 1 : 0);
+            }
+        }
+        int ok = 1;
+        for (int k = 0; k < 2; k++) {
+            int status = 0;
+            int w = muos_waitpid(-1, &status, 0);
+            if (w <= 0 || ((status >> 8) & 0xFF) != 0) ok = 0;
+        }
+        muos_puts(ok ? "SSE-OK\n" : "SSE-BAD\n");
         return 0;
     }
 
