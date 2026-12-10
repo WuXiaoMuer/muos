@@ -7,7 +7,7 @@
 - **内存管理**:multiboot mmap(E820)解析、物理页位图分配器、**higher-half 内核**(链接 0xC0100000 / 物理 0x100000,引导期自举页表,全 RAM 恒等映射 + 0xC0000000 别名)、**可增长内核堆**(kmalloc/kfree/kcalloc,1MB 起步、按需映射新页到 16MB)、**用户页按需分页 + 页级 COW**,以及 **ATA 磁盘尾部交换区**(MuFS 盘启用,低内存时换出未共享用户页,`swaptest` 单页自检 + `swapstress` 600 页换出/读回压力测试)
 - **Ring3 用户态**:TSS + `int 0x80` 系统调用(Linux i386 编号)+ ELF32 加载器,在 0x08048000 起的用户窗口内运行 C 程序(默认 8MB,`build.ps1 -SandboxMB` 可改为 8/12/16/32MB 等 4MB 倍数);每个进程有独立页目录(CR3 切换),**fork 为写时复制**(共享页只读,首次写才复制一页),100Hz 抢占轮转;ELF 可来自内核内嵌(`run`)、RAM FS(`exec hello.elf`)或 Multiboot 模块;支持 ET_EXEC 与 ET_DYN(PIE,`run pie`);用户态故障只杀进程,不 panic 内核
 - **进程与信号**:`fork/execve/wait4/waitid`、`clone` 线程(`CLONE_VM/FILES/THREAD/SETTLS`,共享地址空间)、**每进程 FPU/SIMD 状态**(`fxsave/fxrstor` 512B,SSE 进程/线程互不污染)、信号 pending/blocked 掩码与 `signal/sigaction/rt_sigaction/sigprocmask`、handler + sigreturn trampoline、默认终止动作、`alarm`;阻塞 `wait4/waitid/poll/read` 在管道/键盘/定时器事件上唤醒
-- **Linux ABI**:退出/stdio、文件 fd、`brk`/匿名 `mmap`、`uname`、i386 TLS;多级 RAM FS(`mkdir/rmdir`、子目录路径解析)与普通文件:`open/read/write/lseek/close`、`getdents(64)`、`stat/lstat/fstat(64)`/`statx`、`access`、`getcwd`、`writev/readv`、`unlink/rename`、`utimes` 族;虚拟 `/dev/null|zero|console`、`/proc/{meminfo,uptime,version,cpuinfo,mounts,loadavg,stat,maps}`、`/proc/<pid>/{stat,status,comm,cmdline,maps}` 与 `/etc/mtab`,并由 `statfs/sysinfo` 支撑 `df/free`;`pipe/pipe2` 支撑真实 shell 管道,`/bin/<applet>` 映射到 BusyBox 模块;`/dev/hda` 提供 ATA PIO 块设备(跨启动持久化)
+- **Linux ABI**:退出/stdio、文件 fd、`brk`/匿名 `mmap`、`uname`、i386 TLS;多级 RAM FS(`mkdir/rmdir`、子目录路径解析)与普通文件:`open/read/write/lseek/close`、`getdents(64)`、`stat/lstat/fstat(64)`/`statx`、`access`、`getcwd`、`writev/readv`、`unlink/rename`、`utimes` 族;虚拟 `/dev/null|zero|console`、`/proc/{meminfo,uptime,version,cpuinfo,mounts,loadavg,stat,maps}`、`/proc/<pid>/{stat,status,comm,cmdline,maps}` 与 `/etc/mtab`,并由 `statfs/sysinfo` 支撑 `df/free`;`pipe/pipe2` 支撑真实 shell 管道,`epoll_create1/ctl/wait`(level-triggered,含超时/EPOLLHUP)支撑事件循环,`/bin/<applet>` 映射到 BusyBox 模块;`/dev/hda` 提供 ATA PIO 块设备(跨启动持久化)
 - **ATA 磁盘 + MuFS**:primary master PIO / 28-bit LBA,`/dev/hda` 字节级读写(部分扇区读改写);**MuFS v3** 4KB 块分配 + 块位图 + inode(8 直接块 + 单间接块)+ 元数据日志,4MB 区域可放 64 个文件(单文件最大 3MB)和 32 个目录;所有文件变更写穿、`fsync/sync` 全量刷新、开机自动挂载(无盘时退回纯 RAM FS);`tools/test_ata.py` 两次启动验证小文件、**1MB 文件 + 40 个小文件**与裸扇区数据都保留
 - **分区与真实文件系统**:`part.c` 解析 MBR 与 GPT(保护性 MBR → GPT 表项,过滤 Basic Data GUID),`fat.c` 读取 FAT32(8.3 + VFAT 长名、簇链、子目录)并可创建/覆盖文件(8.3 或自动生成 `NAME~1` 别名 + LFN 项;分配/释放簇链、双 FAT 写穿),`ext2.c` 读取 ext2(超级块/组描述符/12 直接块 + 单/双/三级间接)并可创建/覆盖文件(块与 inode 位图分配、目录项插入/分裂、更新空闲计数);两个卷以 `/fat`、`/ext2` 挂载进 VFS,用户程序可直接 `open/read/write/stat/getdents/unlink/rename/mkdir/rmdir`(支持文件与目录改名,open 支持 `O_CREAT/O_TRUNC`;写路径每次把整文件回写到卷,暂存缓冲按需从内核堆分配、8MB 上限,ext2 写支持直接 + 单/双级间接,超出返回 EFBIG);检测到分区表时 MuFS 不再格式化该盘;MuFS 元数据提交带写前日志(扇区 9–15,挂载时重放未完成提交)。`tools/test_fs_read.py` 用生成的 MBR/GPT FAT32 与 ext2 镜像验证 `part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write`、`run vfs` 挂载读取/写入/删除/重命名/建目录/删目录与二次启动持久化
 - **外部 ELF / Multiboot modules**:`qemu -kernel ... -initrd program` 直接加载任意静态 ELF,Shell `mods` / `execmod <n> [args...]`;已验证 **Alpine 静态 i386 BusyBox 1.36.1** 可运行 `echo`、`ls /`、`cat /notes.txt`、`pwd`、`id`、`uname -a`、`wc`、`grep`、`head/tail`、`sort`、`sed`、`cut`、`od`、`md5sum`、`stat`、`du`、`date`、`cp/rm/mv/touch`、`free`、`df`、`dd`、`uptime`、`ps`,以及 **BusyBox shell 执行外部 applet 与管道**:`sh -c 'echo hi | cat'`、`sh -c 'ls | wc -l'`
@@ -66,7 +66,7 @@ muos/
 │                    test_glibc.py、test_wm.py、test_sdk.py、test_mpkg.py、
 │                    test_apps.py、test_wasm.py、test_tcc.py、test_tcc_ext.py、
 │                    test_repo.py、mkrepo.py、repo_sign.py、repo_demo_key.json、
-│                    test_sse.py、
+│                    test_sse.py、test_epoll.py、
 │                    test_e1000.py、test_virtio.py、test_audio.py、test_smp.py、
 │                    test_ioapic.py、
 │                    test_uefi.py、test_usb.py)
@@ -181,6 +181,8 @@ python tools\test_tcc.py
 python tools\test_tcc_ext.py
 # 每进程 FPU/SIMD 上下文:两个进程的 SSE 循环被抢占交错后结果仍精确
 python tools\test_sse.py
+# epoll 子集:create1/ctl(DEL/ADD)/wait 超时、data 标记、EPOLLHUP、fd 复用
+python tools\test_epoll.py
 # kernel + ISO 两条路径的发布冒烟
 python tools\verify_release.py
 # 启动 ISO、打开 pixel 桌面并抓屏(输出 build\pixel.ppm)

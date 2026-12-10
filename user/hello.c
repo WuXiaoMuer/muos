@@ -1620,6 +1620,62 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (argc > 1 && arg_is(argv[1], "epoll")) {
+        /* epoll subset: create/ctl(DEL/ADD)/wait timeout 0 and 1s, data tag,
+         * EPOLLHUP after the write end closes, fd reuse after close. */
+        int ok = 1;
+        int ep = muos_epoll_create1(0);
+        int fds[2] = {-1, -1};
+        muos_epoll_event_t ev, out[2];
+        ok = ok && ep >= 0;
+        ok = ok && muos_pipe(fds) == 0;
+
+        ev.events = MUOS_EPOLLIN;
+        ev.data = 0x1234;
+        ok = ok && muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, fds[0], &ev) == 0;
+        int n = muos_epoll_wait(ep, out, 2, 0);
+        ok = ok && n == 0;
+
+        ok = ok && muos_write(fds[1], "x", 1) == 1;
+        n = muos_epoll_wait(ep, out, 2, 1000);
+        ok = ok && n == 1 && out[0].data == 0x1234 &&
+             (out[0].events & MUOS_EPOLLIN);
+
+        ev.events = MUOS_EPOLLOUT;
+        ev.data = 0x5678;
+        ok = ok && muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, fds[1], &ev) == 0;
+        n = muos_epoll_wait(ep, out, 2, 1000);
+        int seen_out = 0;
+        for (int i = 0; i < n; i++)
+            if (out[i].data == 0x5678 && (out[i].events & MUOS_EPOLLOUT))
+                seen_out = 1;
+        ok = ok && seen_out;
+
+        ok = ok && muos_epoll_ctl(ep, MUOS_EPOLL_CTL_DEL, fds[0], 0) == 0;
+        char c;
+        ok = ok && muos_read(fds[0], &c, 1) == 1;
+        n = muos_epoll_wait(ep, out, 2, 1000);
+        ok = ok && n == 1 && out[0].data == 0x5678;
+
+        muos_close(fds[1]);
+        ev.events = MUOS_EPOLLIN;
+        ev.data = 0x9ABC;
+        ok = ok && muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, fds[0], &ev) == 0;
+        n = muos_epoll_wait(ep, out, 2, 1000);
+        int hup = 0;
+        for (int i = 0; i < n; i++)
+            if (out[i].data == 0x9ABC && (out[i].events & MUOS_EPOLLHUP)) hup = 1;
+        ok = ok && hup;
+
+        muos_close(fds[0]);
+        muos_close(ep);
+        int ep2 = muos_epoll_create1(0);
+        ok = ok && ep2 >= 0;
+        if (ep2 >= 0) muos_close(ep2);
+        muos_puts(ok ? "EPOLL-OK\n" : "EPOLL-BAD\n");
+        return 0;
+    }
+
     if (argc > 1 && arg_is(argv[1], "sse")) {
         /* Two children hammer XMM registers with sched_yield between runs;
          * per-process fxsave/fxrstor must keep every result exact. */

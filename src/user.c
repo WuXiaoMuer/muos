@@ -12,6 +12,7 @@
 #include "keyboard.h"
 #include "pit.h"
 #include "module.h"
+#include "syscall.h"
 #include "net.h"
 
 /* Embedded user image: built by build.ps1 into build/hello.elf and linked
@@ -205,6 +206,19 @@ int user_fd_pipe_id(int fd) {
     return user_fds[i].pipe_id;
 }
 
+int user_fd_alloc_epoll(int ep_id) {
+    int fd = fd_alloc_kind(USER_FD_EPOLL);
+    if (fd < 0) return -1;
+    user_fds[fd].ext_vol = ep_id;
+    return fd;
+}
+
+int user_fd_epoll(int fd) {
+    int i = fd_index(fd);
+    if (i < 0 || user_fds[i].kind != USER_FD_EPOLL) return -1;
+    return user_fds[i].ext_vol;
+}
+
 int user_fd_kind(int fd) {
     int i = fd_index(fd);
     if (i < 0 || user_fds[i].kind == USER_FD_FREE) return -1;
@@ -308,6 +322,8 @@ void user_fd_close_cloexec(void) {
 void user_fd_close(int fd) {
     int i = fd_index(fd);
     if (i < 0) return;
+    if (user_fds[i].kind == USER_FD_EPOLL)
+        epoll_release(user_fds[i].ext_vol);
     fd_entry_ref(-1, &user_fds[i]);
     memset(&user_fds[i], 0, sizeof(user_fds[i]));
     user_fds[i].fs_slot = -1;

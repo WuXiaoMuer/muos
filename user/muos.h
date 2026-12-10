@@ -121,6 +121,22 @@ int muos_pselect6(int nfds, unsigned* r, unsigned* w, unsigned* e,
                   unsigned* ts, unsigned* sig);
 int muos_ppoll(muos_pollfd_t* fds, int nfds, unsigned* ts);
 
+/* epoll subset: EPOLL_CTL_ADD/DEL/MOD, event record is 12 bytes packed. */
+#define MUOS_EPOLL_CTL_ADD 1
+#define MUOS_EPOLL_CTL_DEL 2
+#define MUOS_EPOLL_CTL_MOD 3
+#define MUOS_EPOLLIN  0x001
+#define MUOS_EPOLLOUT 0x004
+#define MUOS_EPOLLERR 0x008
+#define MUOS_EPOLLHUP 0x010
+typedef struct {
+    unsigned events;
+    unsigned long long data;
+} __attribute__((packed)) muos_epoll_event_t;
+int muos_epoll_create1(int flags);
+int muos_epoll_ctl(int epfd, int op, int fd, muos_epoll_event_t* ev);
+int muos_epoll_wait(int epfd, muos_epoll_event_t* evs, int maxev, int timeout);
+
 int  muos_nanosleep(unsigned* req /* {sec,nsec} */, unsigned* rem);
 int  muos_readlink(const char* path, char* buf, unsigned size);
 int  muos_chown(const char* path, int uid, int gid);

@@ -171,6 +171,18 @@ int muos_sched_yield(void) {
     return syscall0(158);
 }
 
+int muos_epoll_create1(int flags) {
+    return syscall1(329, flags);
+}
+
+int muos_epoll_ctl(int epfd, int op, int fd, muos_epoll_event_t* ev) {
+    return syscall4(255, epfd, op, fd, (int)ev);
+}
+
+int muos_epoll_wait(int epfd, muos_epoll_event_t* evs, int maxev, int timeout) {
+    return syscall4(256, epfd, (int)evs, maxev, timeout);
+}
+
 int muos_clock_nanosleep(int clockid, int flags, void* req, void* rem) {
     return syscall4(267, clockid, flags, (int)req, (int)rem);
 }

@@ -211,6 +211,11 @@ static bool_t vfs_mount_stat(int vol, const char* sub, bool_t* is_dir,
 /* 32-bit time64 ABI used by modern musl for clock_gettime. */
 #define SYS_clock_gettime64 403
 #define SYS_pipe2           331
+#define SYS_epoll_create    254
+#define SYS_epoll_ctl       255
+#define SYS_epoll_wait      256
+#define SYS_epoll_pwait     319
+#define SYS_epoll_create1   329
 #define SYS_sendfile64      239
 #define SYS_statx           383
 
@@ -3267,6 +3272,167 @@ static void sleep_ticks(uint32_t ticks) {
         __asm__ volatile ("sti; hlt; cli" ::: "memory");
 }
 
+/* ---- epoll (subset backed by the same readiness predicates as poll) ---- */
+
+#define EPOLL_MAX_INST 4
+#define EPOLL_MAX_FDS  16
+#define EPOLL_IN       0x001u
+#define EPOLL_OUT      0x004u
+#define EPOLL_ERR      0x008u
+#define EPOLL_HUP      0x010u
+#define EPOLL_CLOEXEC  0x80000u
+
+typedef struct {
+    int fd;
+    uint32_t events;
+    uint64_t data;
+} epitem_t;
+
+typedef struct {
+    bool_t used;
+    uint32_t owner;
+    int n;
+    epitem_t it[EPOLL_MAX_FDS];
+} epinst_t;
+
+static epinst_t epinst[EPOLL_MAX_INST];
+
+void epoll_release(int id) {
+    if (id >= 0 && id < EPOLL_MAX_INST) {
+        epinst[id].used = false;
+        epinst[id].n = 0;
+    }
+}
+
+static bool_t epoll_owner_ok(int id) {
+    if (id < 0 || id >= EPOLL_MAX_INST || !epinst[id].used) return false;
+    proc_t* cur = proc_current();
+    return cur && epinst[id].owner == cur->pid;
+}
+
+static bool_t fd_known(int fd) {
+    if (user_fd_kind(fd) >= 0) return true;
+    return fd >= NET_FD_BASE && fd < NET_FD_MAX;
+}
+
+static int epoll_alloc(uint32_t owner) {
+    for (int i = 0; i < EPOLL_MAX_INST; i++) {
+        if (epinst[i].used && proc_find(epinst[i].owner)) continue;
+        memset(&epinst[i], 0, sizeof(epinst[i]));
+        epinst[i].used = true;
+        epinst[i].owner = owner;
+        return i;
+    }
+    return -1;
+}
+
+static int do_epoll_create(int flags) {
+    if (flags & ~(int)EPOLL_CLOEXEC) return err(ERR_EINVAL);
+    proc_t* cur = proc_current();
+    int id = epoll_alloc(cur ? cur->pid : 0);
+    if (id < 0) return err(ERR_ENOMEM);
+    int fd = user_fd_alloc_epoll(id);
+    if (fd < 0) {
+        epoll_release(id);
+        return err(ERR_EMFILE);
+    }
+    if (flags & EPOLL_CLOEXEC) user_fd_set_fdflags(fd, USER_FD_CLOEXEC);
+    return fd;
+}
+
+static int do_epoll_ctl(int epfd, int op, int fd, uint32_t evptr) {
+    int id = user_fd_epoll(epfd);
+    if (!epoll_owner_ok(id)) return err(ERR_EBADF);
+    if (!fd_known(fd)) return err(ERR_EBADF);
+    epinst_t* e = &epinst[id];
+    int idx = -1;
+    for (int i = 0; i < e->n; i++)
+        if (e->it[i].fd == fd) { idx = i; break; }
+
+    if (op == 1) {                        /* EPOLL_CTL_ADD */
+        if (idx >= 0) return err(ERR_EEXIST);
+        if (e->n >= EPOLL_MAX_FDS) return err(ERR_ENOMEM);
+        unsigned char eb[12];
+        if (!user_ptr_ok(evptr, 12)) return err(ERR_EFAULT);
+        memcpy(eb, (const void*)evptr, 12);
+        epitem_t* it = &e->it[e->n++];
+        it->fd = fd;
+        memcpy(&it->events, eb, 4);
+        memcpy(&it->data, eb + 4, 8);
+        return 0;
+    }
+    if (idx < 0) return err(ERR_ENOENT);
+    if (op == 3) {                        /* EPOLL_CTL_MOD */
+        unsigned char eb[12];
+        if (!user_ptr_ok(evptr, 12)) return err(ERR_EFAULT);
+        memcpy(eb, (const void*)evptr, 12);
+        memcpy(&e->it[idx].events, eb, 4);
+        memcpy(&e->it[idx].data, eb + 4, 8);
+        return 0;
+    }
+    if (op == 2) {                        /* EPOLL_CTL_DEL */
+        e->it[idx] = e->it[e->n - 1];
+        e->n--;
+        return 0;
+    }
+    return err(ERR_EINVAL);
+}
+
+static uint32_t epoll_revents(int fd, uint32_t want) {
+    int kind = user_fd_kind(fd);
+    uint32_t rev = 0;
+    if (kind < 0) {
+        if (fd < NET_FD_BASE || fd >= NET_FD_MAX) return EPOLL_ERR;
+        int sid = fd - NET_FD_BASE;
+        if (!net_socket_ok(sid)) return EPOLL_ERR;
+        if ((want & EPOLL_IN) && net_poll_readable(sid)) rev |= EPOLL_IN;
+        if ((want & EPOLL_OUT) && net_poll_writable(sid)) rev |= EPOLL_OUT;
+        if (net_poll_hup(sid)) rev |= EPOLL_HUP;
+        return rev;
+    }
+    if ((want & EPOLL_IN) && fd_read_ready(fd)) rev |= EPOLL_IN;
+    if ((want & EPOLL_OUT) && fd_write_ready(fd)) rev |= EPOLL_OUT;
+    if (kind == USER_FD_PIPE_READ) {
+        int pid = user_fd_pipe_id(fd);
+        if (pid >= 0 && pipe_writers(pid) == 0) rev |= EPOLL_HUP;
+    }
+    return rev;
+}
+
+static int do_epoll_wait(int epfd, uint32_t evptr, int maxev, int timeout) {
+    int id = user_fd_epoll(epfd);
+    if (!epoll_owner_ok(id)) return err(ERR_EBADF);
+    if (maxev <= 0) return err(ERR_EINVAL);
+    if (maxev > EPOLL_MAX_FDS) maxev = EPOLL_MAX_FDS;
+    if (!user_ptr_ok(evptr, (uint32_t)maxev * 12)) return err(ERR_EFAULT);
+    epinst_t* e = &epinst[id];
+    bool_t timed = timeout >= 0;
+    uint32_t deadline = 0;
+    if (timed) {
+        uint32_t ticks = ((uint32_t)timeout + 9u) / 10u;
+        if (!ticks) ticks = 1;
+        deadline = pit_get_ticks() + ticks;
+    }
+    for (;;) {
+        int ready = 0;
+        for (int i = 0; i < e->n && ready < maxev; i++) {
+            uint32_t rev = epoll_revents(e->it[i].fd, e->it[i].events);
+            if (!rev) continue;
+            unsigned char eb[12];
+            memcpy(eb, &rev, 4);
+            memcpy(eb + 4, &e->it[i].data, 8);
+            memcpy((void*)(evptr + (uint32_t)ready * 12), eb, 12);
+            ready++;
+        }
+        if (ready) return ready;
+        if (timed && (timeout == 0 ||
+                      (int32_t)(pit_get_ticks() - deadline) >= 0))
+            return 0;
+        if (proc_signal_pending()) return err(ERR_EINTR);
+        sleep_ticks(1);
+    }
+}
+
 /* There is no scheduler to put the process to sleep, so nanosleep parks the
  * CPU on `sti; hlt` until the PIT has ticked the requested 10ms units. */
 static uint32_t do_nanosleep(uint32_t req_ptr, uint32_t rem_ptr) {
@@ -4881,6 +5047,19 @@ void syscall_handler(registers_t* regs) {
         case SYS_pipe:
         case SYS_pipe2:
             ret = do_pipe(regs->ebx, regs->ecx);
+            break;
+        case SYS_epoll_create:
+            ret = do_epoll_create(0);
+            break;
+        case SYS_epoll_create1:
+            ret = do_epoll_create(regs->ebx);
+            break;
+        case SYS_epoll_ctl:
+            ret = do_epoll_ctl(regs->ebx, regs->ecx, regs->edx, regs->esi);
+            break;
+        case SYS_epoll_wait:
+        case SYS_epoll_pwait:
+            ret = do_epoll_wait(regs->ebx, regs->ecx, regs->edx, regs->esi);
             break;
         case SYS_poll:
             ret = do_poll(regs, regs->ebx, regs->ecx, regs->edx);
