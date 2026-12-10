@@ -181,7 +181,8 @@
 
 - [x] **FPU/SIMD 每进程上下文**:`fxsave/fxrstor` 512B 保存区(16B 对齐)、首次运行默认 FCW=0x37F/MXCSR=0x1F80、exec 不重置;验收:父子进程各跑 SSE 循环并被 100Hz 抢占交错,结果仍精确(`run sse` → `SSE-OK`,关闭 fxsave 时同一测试变 `SSE-BAD`)。
 - [x] **外设中断走 I/O APIC**:解析 MADT IRQ Source Override(IRQ0→GSI2 等)、按 GSI 编程 0–15 号红边表(向量 0x20+n、PCI 9–11 level/active-low、其余 edge/high)、中断结束发 LAPIC EOI 并掩蔽 8259;修复 MADT type-1 表项 IOAPIC 地址偏移(+4,原 +8 读到 GSI base);验收:`-smp 2` 下定时器/键盘/网卡/ATA 全部经 I/O APIC 工作(`tools/test_ioapic.py`)。
-- [ ] **AP 参与调度**:每 CPU TSS/GDT 与 IDT、每 CPU 运行队列与负载均衡、IPI(唤醒/TLB shootdown)、调度器与内核堆自旋锁;验收:`-smp 2` 下两 CPU 都跑用户进程、90 项自检 + 网络回归通过。
+- [x] **AP 独立中断与本地定时器**:AP 装载内核 IDT、开启自己的 LAPIC、编程 LAPIC 定时器(periodic、向量 0x40、除数 16)后 `sti; hlt` 空闲,每 CPU 计数在 `cpus` 中显示;验收:`tools/test_smp.py` 校验 AP 心跳与 LAPIC tick 都推进。
+- [ ] **AP 参与用户调度**:每 CPU TSS/GDT、每 CPU 运行队列与负载均衡、IPI(唤醒/TLB shootdown)、调度器与内核堆自旋锁;验收:`-smp 2` 下两 CPU 都跑用户进程、90 项自检 + 网络回归通过。
 - [ ] **统一块层 + 页缓存**:4KB buffer cache、脏页延迟回写、预读;FAT32/ext2/MuFS 共用;简单 IO 调度(电梯/合并);验收:`dd` 大文件读写吞吐提升且断电前 `sync` 语义正确。
 - [ ] **VFS 抽象**:inode/dentry、符号链接/硬链接、mount 表、`file_operations` 多态;tmpfs/devtmpfs;验收:`ln -s`/`ln`/`mount` 语义、BusyBox 相关 applet 通过。
 - [ ] **内存完备**:PAE + NX(W^X)、OOM 回收策略、mmap 回写一致性、栈 guard page;验收:JIT/WASM 代码页可写不可执行切换、OOM 下不 panic。
@@ -245,7 +246,7 @@
 - [x] ISO 路径构造最小 mb_info:`boot_cd.s` 用 BIOS INT 15h/E820 收集内存图,生成带 MEM|MMAP 的 Multiboot info(0x5600/0x5800)并交给内核;仅 BIOS 无 E820 时才回退 32MB
 - [x] ACPI:RSDP(EBDA/0xE0000) → RSDT/XSDT → FADT,取 PM1a_CNT;`poweroff` 写 SLP_TYPa=5|SLP_EN(回退 QEMU 0x604/0xB004),`reboot` 走 8042 复位线。表头按 36 字节标准布局解析(旧版结构体偏移错误导致 FADT/MADT 永远找不到),表指针允许 4 字节对齐,ACPI 表位于可用 RAM 之上的保留尾部,读取前按需 `mm_map_page` 恒等映射
 - [x] 基础音频:Intel 82801AA AC'97(QEMU `-device AC97`),NAM/NABM 双 I/O BAR,冷复位 + 主/PCM 音量 0dB + 48kHz,32 项描述符环 + 64KB 静态缓冲的 440Hz 方波;tick 检测 DCH 重新挂环,`sound`/`sound off`/`sound info`,`tools/test_audio.py` 校验 DMA 位置推进
-- [x] SMP/APIC:LAPIC 映射并启用(SVR)、ACPI MADT 解析(首个 I/O APIC 地址 + 启用 CPU 的 APIC id + IRQ override)、真实模式跳板(0x8000/参数块 0x7F00)执行 INIT-SIPI-SIPI 启动 AP,AP 在 `ap_entry` 自旋心跳;**外设中断改走 I/O APIC**(红边表 0x20+n、LAPIC EOI、8259 掩蔽);`cpus` 打印 LAPIC/IOAPIC 与心跳,`tools/test_smp.py` 在 `-smp 2` 下校验 2 CPU、心跳推进与 90 项自检,`tools/test_ioapic.py` 校验定时器/键盘/网卡/ATA 经 I/O APIC 工作;BSP 仍是唯一调度者
+- [x] SMP/APIC:LAPIC 映射并启用(SVR)、ACPI MADT 解析(首个 I/O APIC 地址 + 启用 CPU 的 APIC id + IRQ override)、真实模式跳板(0x8000/参数块 0x7F00)执行 INIT-SIPI-SIPI 启动 AP;**AP 装载内核 IDT、开启本地 LAPIC 与 periodic LAPIC 定时器(向量 0x40)后 `sti; hlt` 空闲**,心跳与 tick 可在 `cpus` 查看;**外设中断改走 I/O APIC**(红边表 0x20+n、LAPIC EOI、8259 掩蔽);`tools/test_smp.py` 在 `-smp 2` 下校验 2 CPU、心跳/tick 推进与 90 项自检,`tools/test_ioapic.py` 校验定时器/键盘/网卡/ATA 经 I/O APIC 工作;BSP 仍是唯一调度者
 - [x] UEFI 引导:IA32 `BOOTIA32.EFI`(mingw-w64 编 PE32,内核 flat 镜像内嵌);GOP 帧缓冲 → `0x6F00` VBE1 描述符、RSDP → `0x6F20`、`GetMemoryMap/ExitBootServices` → Multiboot mmap(0x72000)/info(0x70000) → 关闭分页后按 Multiboot 约定跳 0x100000;`tools/test_uefi.py` 用 QEMU edk2-i386 固件实测 GOP/自检 90 项/网络全通过
 - [x] USB HID:UHCI(PIIX3 `8086:7020`)控制器初始化、端口复位/使能、控制传输(setup/data/status TD 链,按端点 max packet 分包)、设备/配置描述符解析、HID boot 协议键盘的 interrupt-IN 轮询,按键经 `keyboard_push_char` 进入内核键盘队列;`-usb -device usb-kbd` 下 `tools/test_usb.py` 校验枚举与报告计数增长。关键细节:UHCI token 的 max-length 与 TD 状态的实际长度都按 `N-1` 编码,`wValue` 低字节是索引、高字节才是描述符类型
 - [ ] USB 存储 未实现(远期)

@@ -16,7 +16,11 @@ uint32_t smp_lapic_base(void);
 uint32_t smp_ioapic_base(void);
 uint32_t smp_ap_online(void);
 uint32_t smp_ap_spin(int index);    /* per-AP heartbeat counter */
+uint32_t smp_ap_ticks(int index);   /* per-AP LAPIC timer interrupts */
 int      smp_ap_ids(uint8_t* out, int max);
+
+/* Called from the vector-0x40 stub on an AP (local APIC timer). */
+void     ap_timer_irq(void);
 
 /* I/O APIC routing: when true, ISA IRQs 0-15 are delivered through the I/O
  * APIC to the BSP LAPIC with vectors 0x20+n; interrupt handlers must send an

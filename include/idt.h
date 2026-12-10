@@ -17,5 +17,9 @@ struct idt_ptr {
 
 void idt_init(void);
 void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags);
+/* Load the kernel IDT on the current CPU (used by application processors). */
+void idt_load_current(void);
+/* LAPIC-timer vector used by APs (0x40). */
+void ap_timer_entry(void);
 
 #endif

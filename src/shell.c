@@ -461,13 +461,16 @@ static void cmd_cpus(void){
     for(int i=0;i<n;i++){
         vga_print("  AP"); vga_print_dec((uint32_t)i); vga_print(": apic id ");
         vga_print_dec(ids[i]); vga_print(" spin ");
-        vga_print_dec(smp_ap_spin(i)); vga_putchar('\n');
+        vga_print_dec(smp_ap_spin(i)); vga_print(" tick ");
+        vga_print_dec(smp_ap_ticks(i)); vga_putchar('\n');
         serial_write("[smp] ap"); { char b[12];
             u32_to_dec(b,(uint32_t)i); serial_write(b); }
         serial_write(" id="); { char b[12];
             u32_to_dec(b,ids[i]); serial_write(b); }
         serial_write(" spin="); { char b[12];
             u32_to_dec(b,smp_ap_spin(i)); serial_write(b); }
+        serial_write(" tick="); { char b[12];
+            u32_to_dec(b,smp_ap_ticks(i)); serial_write(b); }
         serial_write("\n");
     }
 }

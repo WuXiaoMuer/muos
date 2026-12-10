@@ -80,5 +80,12 @@ void idt_init(void) {
      * 32-bit interrupt gate). Set after the loop so it is not clobbered. */
     idt_set_gate(0x80, (uint32_t)syscall_entry, 0x08, 0xEE);
 
+    /* 0x40: per-AP local APIC timer (periodic, only used by APs). */
+    idt_set_gate(0x40, (uint32_t)ap_timer_entry, 0x08, 0x8E);
+
+    idt_load_current();
+}
+
+void idt_load_current(void) {
     __asm__ volatile ("lidt %0" : : "m"(idt_ptr));
 }

@@ -9,6 +9,7 @@
  */
 #include "apic.h"
 #include "acpi.h"
+#include "idt.h"
 #include "mm.h"
 #include "io.h"
 #include "pic.h"
@@ -23,6 +24,10 @@
 #define LAPIC_EOI    0x0B0
 #define LAPIC_ICR_LO 0x300
 #define LAPIC_ICR_HI 0x310
+#define LAPIC_TIMER_LVT  0x320
+#define LAPIC_TIMER_INIT 0x380
+#define LAPIC_TIMER_DIV  0x3E0
+#define AP_TIMER_VECTOR  0x40u
 #define LAPIC_DEFAULT_PHYS 0xFEE00000u
 #define IOAPIC_DEFAULT_PHYS 0xFEC00000u
 
@@ -40,6 +45,7 @@ static uint32_t bsp_id;
 static int      cpu_total = 1;
 static volatile uint32_t ap_online;
 static volatile uint32_t ap_spin[AP_MAX];
+static volatile uint32_t ap_ticks[AP_MAX];
 static uint8_t  ap_ids[AP_MAX];
 static int      ap_id_count;
 
@@ -130,16 +136,32 @@ static void delay_ms(uint32_t ms) {
         for (uint32_t i = 0; i < 20000; i++) outb(0x80, 0);
 }
 
-/* Parked AP body: record arrival, then keep a heartbeat visible to the BSP. */
+/* Parked AP body: record arrival, enable its own LAPIC timer and idle.
+ * The AP shares the BSP page tables and the kernel IDT (idt_load_current). */
 void ap_entry(uint32_t index) {
     if (index < AP_MAX) {
         ap_spin[index] = 1;
         ap_online++;
     }
+    idt_load_current();
+    lapic_write(LAPIC_SVR, lapic_read(LAPIC_SVR) | 0x1FFu);
+    lapic_write(LAPIC_TIMER_DIV, 0x3);                 /* divide by 16 */
+    lapic_write(LAPIC_TIMER_LVT, 0x00020000u | AP_TIMER_VECTOR); /* periodic */
+    lapic_write(LAPIC_TIMER_INIT, 200000u);
+    __asm__ volatile ("sti");
     for (;;) {
+        __asm__ volatile ("hlt");
         if (index < AP_MAX) ap_spin[index]++;
-        __asm__ volatile ("pause");
     }
+}
+
+/* Vector 0x40: local APIC timer on some AP; credit the matching CPU slot. */
+void ap_timer_irq(void) {
+    uint32_t id = lapic_read(LAPIC_ID) >> 24;
+    for (int i = 0; i < ap_id_count; i++) {
+        if (ap_ids[i] == id) { ap_ticks[i]++; return; }
+    }
+    if (ap_id_count) ap_ticks[0]++;
 }
 
 static void lapic_send(uint8_t dest, uint32_t lo) {
@@ -264,6 +286,15 @@ void     lapic_eoi(void) {
 uint32_t smp_ap_online(void) { return ap_online; }
 uint32_t smp_ap_spin(int index) {
     return (index >= 0 && index < AP_MAX) ? ap_spin[index] : 0;
+}
+uint32_t smp_ap_ticks(int index) {
+    int n = 0;
+    for (int i = 0; i < ap_id_count; i++) {
+        if (ap_ids[i] == bsp_id) continue;
+        if (n == index) return ap_ticks[i];
+        n++;
+    }
+    return 0;
 }
 int smp_ap_ids(uint8_t* out, int max) {
     int n = 0;

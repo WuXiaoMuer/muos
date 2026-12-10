@@ -14,6 +14,7 @@ BUILD = os.path.join(ROOT, "build")
 LOG = os.path.join(BUILD, "smp_test.log")
 
 SPIN = re.compile(r"\[smp\] ap(\d+) id=(\d+) spin=(\d+)")
+TICK = re.compile(r"\[smp\] ap(\d+) id=(\d+) spin=\d+ tick=(\d+)")
 
 
 def main():
@@ -33,6 +34,7 @@ def main():
 
     text = sh.text()
     spins = [int(m.group(3)) for m in SPIN.finditer(text)]
+    ticks = [int(m.group(3)) for m in TICK.finditer(text)]
     checks = {
         "ACPI FADT": "[acpi] FADT found" in text,
         "SMP banner": "[smp] SMP-OK" in text,
@@ -40,6 +42,7 @@ def main():
         "2 CPUs": "total CPUs 2" in text,
         "cpus reports 2": "[cpus] 2 online" in text,
         "AP heartbeat advances": len(spins) >= 2 and spins[-1] > spins[0],
+        "AP LAPIC timer advances": len(ticks) >= 2 and ticks[-1] > ticks[0],
         "self-tests pass": "90 passed, 0 failed" in text,
     }
     for k, v in checks.items():

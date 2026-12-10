@@ -14,6 +14,14 @@ void irq_register_handler(uint8_t irq, irq_handler_t handler) {
 
 /* Called from assembly irq_common stub */
 void irq_handler(registers_t* regs) {
+    /* Per-AP local APIC timer (vector 0x40) shares the stub but is not a
+     * PIC/IOAPIC line: bump the per-CPU counter and ack the LAPIC. */
+    if (regs->int_no == 0x40) {
+        ap_timer_irq();
+        lapic_eoi();
+        return;
+    }
+
     uint8_t irq = regs->int_no - 0x20;
     if (irq >= 16) return;  /* not a PIC vector; never trust blindly */
 

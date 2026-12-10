@@ -203,6 +203,14 @@ RESULT: PASS
 - 新增 `tools/test_ioapic.py` 9 项 PASS(路由日志、GSI2、双 CPU、键盘输入、自检、NET-OK、ATA)。回归:test_smp、test_sse、test_apps、test_ata 全部 PASS。
 - 仍未做:AP 参与调度(每 CPU TSS/GDT/IDT、运行队列、IPI、自旋锁)。
 
+### 4K. P6-2b:AP 独立 IDT + 本地 LAPIC 定时器(同日)
+
+- `idt_load_current()` 把内核 IDT 装到 AP;AP 在 `ap_entry` 开启自己的 LAPIC(SVR)、编程 LAPIC 定时器(除数 16、periodic、向量 0x40、初始计数 200000),`sti; hlt` 空闲。
+- 新增 0x40 向量桩 `ap_timer_entry`;`irq_handler` 对该向量走 `ap_timer_irq()` + `lapic_eoi()`,按 LAPIC ID 记到对应 AP 的 tick。
+- `cpus` 增加每 AP 的 `tick`;`test_smp.py` 新增“AP LAPIC timer advances”检查(9 项 PASS)。
+- 回归:test_ioapic、test_sse 全 PASS;`build.ps1 -Iso` + `verify_release.py` PASS(冒烟改用 `-m 224M` + `tb-size=128`,64MB 沙箱需要 >192MB 内存,同时避免 256MB TCG 缓冲在内存紧张的宿主上提交失败)。
+- 仍未做:AP 运行用户进程(需要每 CPU TSS/GDT、运行队列、IPI 与自旋锁)。
+
 ---
 
 ## 5. 与「Linux 级别」的距离(估算,按三层)
@@ -210,7 +218,7 @@ RESULT: PASS
 | 层次 | 完成度(估计) | 说明 |
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
-| **内核功能对齐** | ~27% | 有抢占调度、**每进程 FPU/SIMD 上下文**、COW、按需分页、交换、SMP 启动 + **I/O APIC 中断路由**、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度、USB 存储、权限/能力模型 |
+| **内核功能对齐** | ~28% | 有抢占调度、**每进程 FPU/SIMD 上下文**、COW、按需分页、交换、SMP 启动 + **I/O APIC 中断路由 + AP 本地 LAPIC 定时器**、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度、USB 存储、权限/能力模型 |
 | **生态对齐** | ~19% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/**RSA-2048 验签**)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、密钥轮换/吊销与每包签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
@@ -223,7 +231,7 @@ RESULT: PASS
 2. glibc 路径覆盖范围有限:只验证 `true`/`echo` 这类单线程 coreutils;多线程 glibc、`dlopen`、IFUNC 用户库未验证。
 3. `statx/stat64` 的结构字段按核心字段填充,时间精度、`st_blocks` 等仍是最小实现。
 4. 用户窗口固定基址 + 弱 ASLR;无 guard page、无 KASLR。
-5. SMP:外设中断已改走 I/O APIC(定向 BSP),但 AP 仍不参与调度;BSP 单核 100Hz 轮转,内核堆不可重入。
+5. SMP:外设中断已改走 I/O APIC(定向 BSP),AP 也有内核 IDT 与本地 LAPIC 定时器,但不参与用户调度;BSP 单核 100Hz 轮转,内核堆不可重入。
 6. MuFS 是固定 4MB 区域、64 文件槽/32 目录槽(单文件 3MB,8 直接块 + 单间接块);没有双/三级间接、没有碎片整理;ext2 写路径为直接块 + 单/双级间接,写缓冲仍受 8MB 上限约束。
 7. USB 只做了 UHCI + HID boot 键盘;无 USB 存储/热插拔。
 8. 无页缓存,文件读写走「整文件回写」路径,大文件与大并发 IO 性能有限。

@@ -17,7 +17,10 @@ MARK = "USER-HELLO-OK"
 
 
 def common_args(log):
-    return ["-m", "256M", "-nic", "user,model=rtl8139",
+    # The 64MB sandbox at 0x08048000 needs >192MB of RAM, but a 256MB guest
+    # plus the default 256MB TCG buffer can exceed a small Windows page file.
+    return ["-accel", "tcg,tb-size=128", "-m", "224M",
+            "-nic", "user,model=rtl8139",
             "-display", "none", "-serial", f"file:{log}",
             "-no-reboot", "-no-shutdown"]
 
