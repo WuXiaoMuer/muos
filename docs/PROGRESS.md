@@ -22,7 +22,7 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **20 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/mpkg/realso/repo/sdk/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
+| 自动化测试脚本 | **21 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/fs\_read/glibc/ioapic/mpkg/realso/repo/sdk/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
 | 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + **仓库索引/依赖/校验** + 真实 glibc 应用集 + WASM MVP(**控制流/浮点/间接调用**) + **设备内 tcc**(含 SDK 头文件/多文件、ext2 外部卷执行) | `test_sdk`/`test_mpkg`/`test_repo`/`test_apps`/`test_wasm`/`test_tcc`/`test_tcc_ext` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
@@ -194,6 +194,15 @@ RESULT: PASS
 - 回归:test_busybox 的 `run sched/thread/futex`、test_apps(glibc coreutils)、test_glibc 全部 PASS。
 - 测试基建:`qmp_shell.Shell` 默认注入 `-accel tcg,tb-size=256`,避免 1GB TCG 缓冲在内存紧张的 Windows 宿主上提交失败(不影响被测内核)。
 
+### 4J. P6-2a:外设中断改走 I/O APIC(同日)
+
+- 修复 MADT type-1 表项 IOAPIC 地址偏移(应从 +4 读;原 +8 读到 GSI base,导致 IOAPIC 一直未被映射)。
+- `acpi_madt_scan` 增加 IRQ Source Override(类型 2)输出;`apic.c` 按 GSI 编程 0–15 号红边表(向量 0x20+n、目标 BSP LAPIC、MADT 极性/触发,PCI 9–11 默认 level/active-low),随后 `pic_disable`,并让 `pic_unmask` 在 IOAPIC 模式下空操作。
+- `irq_handler` 在 IOAPIC 模式下跳过 8259 spurious-ISR 检查,handler 后发 `lapic_eoi()`。
+- 实测 QEMU MADT:IRQ0→GSI2、IRQ1→GSI1、IRQ11→GSI11、共 5 条 override;`-smp 2` 下定时器/键盘/网卡/ATA 均正常。
+- 新增 `tools/test_ioapic.py` 9 项 PASS(路由日志、GSI2、双 CPU、键盘输入、自检、NET-OK、ATA)。回归:test_smp、test_sse、test_apps、test_ata 全部 PASS。
+- 仍未做:AP 参与调度(每 CPU TSS/GDT/IDT、运行队列、IPI、自旋锁)。
+
 ---
 
 ## 5. 与「Linux 级别」的距离(估算,按三层)
@@ -201,7 +210,7 @@ RESULT: PASS
 | 层次 | 完成度(估计) | 说明 |
 |---|---|---|
 | **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
-| **内核功能对齐** | ~26% | 有抢占调度、**每进程 FPU/SIMD 上下文**、COW、按需分页、交换、SMP 启动、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度与 IOAPIC 外设、USB 存储、权限/能力模型 |
+| **内核功能对齐** | ~27% | 有抢占调度、**每进程 FPU/SIMD 上下文**、COW、按需分页、交换、SMP 启动 + **I/O APIC 中断路由**、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度、USB 存储、权限/能力模型 |
 | **生态对齐** | ~19% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/**RSA-2048 验签**)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、密钥轮换/吊销与每包签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 
 **结论**:在「能不能跑真实 Linux 用户态二进制」这件事上,已从自研 ld.so/musl 走到 **真实 glibc 2.36**;在「作为通用操作系统替代 Linux」上仍是早期:调度、VFS/页缓存、驱动与安全模型是主要差距。
@@ -214,7 +223,7 @@ RESULT: PASS
 2. glibc 路径覆盖范围有限:只验证 `true`/`echo` 这类单线程 coreutils;多线程 glibc、`dlopen`、IFUNC 用户库未验证。
 3. `statx/stat64` 的结构字段按核心字段填充,时间精度、`st_blocks` 等仍是最小实现。
 4. 用户窗口固定基址 + 弱 ASLR;无 guard page、无 KASLR。
-5. SMP 只到「启动 AP + 心跳」:AP 不参与调度,外设仍在 PIC;BSP 单核 100Hz 轮转。
+5. SMP:外设中断已改走 I/O APIC(定向 BSP),但 AP 仍不参与调度;BSP 单核 100Hz 轮转,内核堆不可重入。
 6. MuFS 是固定 4MB 区域、64 文件槽/32 目录槽(单文件 3MB,8 直接块 + 单间接块);没有双/三级间接、没有碎片整理;ext2 写路径为直接块 + 单/双级间接,写缓冲仍受 8MB 上限约束。
 7. USB 只做了 UHCI + HID boot 键盘;无 USB 存储/热插拔。
 8. 无页缓存,文件读写走「整文件回写」路径,大文件与大并发 IO 性能有限。

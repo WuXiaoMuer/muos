@@ -11,6 +11,7 @@
 #include "acpi.h"
 #include "mm.h"
 #include "io.h"
+#include "pic.h"
 #include "serial.h"
 #include "string.h"
 
@@ -19,6 +20,7 @@
 
 #define LAPIC_ID     0x020
 #define LAPIC_SVR    0x0F0
+#define LAPIC_EOI    0x0B0
 #define LAPIC_ICR_LO 0x300
 #define LAPIC_ICR_HI 0x310
 #define LAPIC_DEFAULT_PHYS 0xFEE00000u
@@ -53,6 +55,74 @@ static void lapic_write(uint32_t off, uint32_t v) { lapic[off >> 2] = v; }
 static uint32_t ioapic_read(uint32_t reg) {
     ioapic[0] = reg;
     return ioapic[4];
+}
+
+static void ioapic_write(uint32_t reg, uint32_t val) {
+    ioapic[0] = reg;
+    ioapic[4] = val;
+}
+
+/* ---- IRQ routing through the I/O APIC (BSP vector 0x20+n) ---- */
+
+static acpi_iso_t isos[16];
+static int      iso_count;
+static uint32_t ioapic_pins;
+static bool_t   ioapic_ok;
+
+static uint32_t gsi_for(uint8_t irq, uint16_t* flags) {
+    for (int i = 0; i < iso_count; i++) {
+        if (isos[i].irq == irq) {
+            *flags = isos[i].flags;
+            return isos[i].gsi;
+        }
+    }
+    *flags = 0;
+    return irq;
+}
+
+/* Program one redirection entry.  MADT overrides win; otherwise ISA IRQs
+ * (0-8, 12, 14, 15) are edge/active-high and PCI INTA-D (9-11) are
+ * level/active-low, which is how QEMU wires them. */
+static void ioapic_route_irq(uint8_t irq) {
+    uint16_t flags;
+    uint32_t pin = gsi_for(irq, &flags);
+    if (pin > ioapic_pins) return;
+    int low = ((flags & 3u) == 3u);
+    int level = (((flags >> 2) & 3u) == 3u);
+    if (flags == 0) {
+        low = (irq >= 9 && irq <= 11);
+        level = low;
+    }
+    uint32_t v = 0x20u + irq;               /* same vectors as the PIC */
+    if (low) v |= 1u << 13;
+    if (level) v |= 1u << 15;
+    ioapic_write(0x10 + pin * 2, v);
+    ioapic_write(0x10 + pin * 2 + 1, (bsp_id & 0xFFu) << 24);
+}
+
+static void ioapic_route_all(void) {
+    if (!ioapic) return;
+    uint32_t ver = ioapic_read(1);
+    ioapic_pins = (ver >> 16) & 0xFFu;
+    if (ioapic_pins < 16) ioapic_pins = 16;
+    for (uint8_t irq = 0; irq < 16; irq++) ioapic_route_irq(irq);
+    pic_disable();
+    ioapic_ok = true;
+    uint16_t f0, f1, f11;
+    char num[12];
+    serial_write("[ioapic] GSI irq0=");
+    u32_to_dec(num, gsi_for(0, &f0));
+    serial_write(num);
+    serial_write(" irq1=");
+    u32_to_dec(num, gsi_for(1, &f1));
+    serial_write(num);
+    serial_write(" irq11=");
+    u32_to_dec(num, gsi_for(11, &f11));
+    serial_write(num);
+    serial_write(" overrides=");
+    u32_to_dec(num, (uint32_t)iso_count);
+    serial_write(num);
+    serial_write("\n");
 }
 
 static void delay_ms(uint32_t ms) {
@@ -123,7 +193,8 @@ bool_t smp_init(void) {
     ioapic_phys = 0;
     ap_id_count = 0;
     bool_t madt = acpi_madt_scan(&lapic_phys, &ioapic_phys,
-                                 ap_ids, AP_MAX, &ap_id_count);
+                                 ap_ids, AP_MAX, &ap_id_count,
+                                 isos, 16, &iso_count);
     if (!madt) {
         serial_write("[smp] no MADT, single CPU only\n");
         return false;
@@ -139,6 +210,8 @@ bool_t smp_init(void) {
         if (mm_map_page(ioapic_phys, IOAPIC_MMIO, PAGE_KERNEL | PDE_PCD)) {
             ioapic = (volatile uint32_t*)IOAPIC_MMIO;
             (void)ioapic_read(1);            /* version / redirection count */
+            ioapic_route_all();
+            serial_write("[ioapic] ISA IRQs routed, LAPIC EOI\n");
         }
     }
 
@@ -184,6 +257,10 @@ int      smp_cpus(void) { return cpu_total; }
 uint32_t smp_bsp_id(void) { return bsp_id; }
 uint32_t smp_lapic_base(void) { return lapic_phys; }
 uint32_t smp_ioapic_base(void) { return ioapic_phys; }
+bool_t   ioapic_routed(void) { return ioapic_ok; }
+void     lapic_eoi(void) {
+    if (lapic) lapic_write(LAPIC_EOI, 0);
+}
 uint32_t smp_ap_online(void) { return ap_online; }
 uint32_t smp_ap_spin(int index) {
     return (index >= 0 && index < AP_MAX) ? ap_spin[index] : 0;

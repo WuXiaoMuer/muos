@@ -18,4 +18,10 @@ uint32_t smp_ap_online(void);
 uint32_t smp_ap_spin(int index);    /* per-AP heartbeat counter */
 int      smp_ap_ids(uint8_t* out, int max);
 
+/* I/O APIC routing: when true, ISA IRQs 0-15 are delivered through the I/O
+ * APIC to the BSP LAPIC with vectors 0x20+n; interrupt handlers must send an
+ * LAPIC EOI (the 8259 is masked). */
+bool_t   ioapic_routed(void);
+void     lapic_eoi(void);
+
 #endif

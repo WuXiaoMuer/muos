@@ -1,4 +1,5 @@
 #include "pic.h"
+#include "apic.h"
 #include "io.h"
 
 void pic_init(void) {
@@ -59,6 +60,10 @@ void pic_mask(uint8_t irq) {
 void pic_unmask(uint8_t irq) {
     uint16_t port;
     uint8_t value;
+
+    /* With I/O APIC routing the 8259s stay masked; the redirection table
+     * already enables the line. */
+    if (ioapic_routed()) return;
 
     if (irq < 8) {
         port = PIC1_DATA;

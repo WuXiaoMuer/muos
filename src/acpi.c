@@ -173,8 +173,10 @@ uint16_t acpi_pm1a_control(void) { return pm1a_cnt; }
  * APIC ids of enabled processors. Tables must already be walked by
  * acpi_init(); a missing FADT does not prevent this scan. */
 bool_t acpi_madt_scan(uint32_t* lapic_base, uint32_t* ioapic_base,
-                      uint8_t* apic_ids, int max_ids, int* id_count) {
+                      uint8_t* apic_ids, int max_ids, int* id_count,
+                      acpi_iso_t* iso, int max_iso, int* iso_count) {
     *id_count = 0;
+    if (iso_count) *iso_count = 0;
     if (!rsdt_len_s) return false;
     uint32_t n = sdt_count();
     uint32_t madt = 0;
@@ -190,6 +192,7 @@ bool_t acpi_madt_scan(uint32_t* lapic_base, uint32_t* ioapic_base,
     *lapic_base = *(volatile uint32_t*)(madt + 36);
     *ioapic_base = 0;
     int cnt = 0;
+    int ison = 0;
     uint32_t off = 44;
     while (off + 2 <= len) {
         uint8_t type = *(volatile uint8_t*)(madt + off);
@@ -200,11 +203,18 @@ bool_t acpi_madt_scan(uint32_t* lapic_base, uint32_t* ioapic_base,
             uint32_t flags = *(volatile uint32_t*)(madt + off + 4);
             if ((flags & 1u) && cnt < max_ids) apic_ids[cnt++] = id;
         } else if (type == 1 && elen >= 12 && !*ioapic_base) {
-            *ioapic_base = *(volatile uint32_t*)(madt + off + 8);
+            *ioapic_base = *(volatile uint32_t*)(madt + off + 4);
+        } else if (type == 2 && elen >= 10 && iso && ison < max_iso) {
+            /* IRQ source override: bus, source IRQ, GSI, flags */
+            iso[ison].irq = *(volatile uint8_t*)(madt + off + 3);
+            iso[ison].gsi = *(volatile uint32_t*)(madt + off + 4);
+            iso[ison].flags = *(volatile uint16_t*)(madt + off + 8);
+            ison++;
         }
         off += elen;
     }
     *id_count = cnt;
+    if (iso_count) *iso_count = ison;
     return true;
 }
 

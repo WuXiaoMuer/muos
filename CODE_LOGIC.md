@@ -133,11 +133,12 @@ mm_init 末尾:for pfn in [0, total_pages):
 
 ### 4.7 SMP / APIC(apic.c + ap_boot.s)
 
-- `smp_init`:CPUID(1).EDX bit9 确认本地 APIC → 从 MADT 取 LAPIC 基址与 I/O APIC 地址 → `mm_map_page(..., PAGE_KERNEL|PDE_PCD)` 映射到 `0xE2000000`/`0xE2100000` → 写 SVR 打开 LAPIC(spurious vector 0xFF)→ 读 LAPIC ID 得 BSP id。
+- `smp_init`:CPUID(1).EDX bit9 确认本地 APIC → 从 MADT 取 LAPIC 基址、I/O APIC 地址(表项偏移 +4)与 IRQ Source Override → `mm_map_page(..., PAGE_KERNEL|PDE_PCD)` 映射到 `0xE2000000`/`0xE2100000` → 写 SVR 打开 LAPIC(spurious vector 0xFF)→ 读 LAPIC ID 得 BSP id。
+- I/O APIC 路由:`ioapic_route_all` 读版本寄存器取红边表项数,对 ISA IRQ 0–15 用 `gsi_for()`(优先 MADT override,例如 IRQ0→GSI2)编程对应 pin:向量 0x20+n、目标 BSP LAPIC、MADT 指定极性/触发;无 override 时 PCI INTA–D(9–11)按 level/active-low,其余 edge/high。编程完成后 `pic_disable()` 掩蔽 8259,`pic_unmask` 在 IOAPIC 模式下变为空操作,避免双重投递。`irq_handler` 在 IOAPIC 模式下直接调 handler → `lapic_eoi()`(不再走 8259 的 spurious-ISR 检查)。
 - AP 启动:把 `ap_boot.s` 的代码复制到物理 0x8000(SIPI vector 8),参数块在 0x7F00(自定义 GDT 描述符 + GDTR + CR3 + 每 AP 8KB 栈 + CPU 索引 + `ap_entry` 高半区地址)。对 MADT 里每个启用且非 BSP 的 APIC id 依次 INIT assert(0xC500)/deassert(0x8500)/SIPI(0x608)×2,轮询 200ms 等待 `ap_spin[index]` 被 AP 置位。
 - 跳板在 16 位实模式里用寄存器寻址(`lgdt [bx+0x30]`)避免 16 位重定位,开 PE 后用 `66 EA` 手工编码远跳(偏移按运行地址 0x8000 计算),再在 32 位里装载 CR3/CR0.PG、切到高半区栈并 `call` `ap_entry`。
-- AP 停在 `ap_entry` 里循环 `pause` 并累加心跳;`cpus` 打印 CPU 总数、LAPIC/IOAPIC 地址与每 AP 心跳,`tools/test_smp.py` 在 `-smp 2` 下校验启动横幅、2 CPU、心跳递增以及 90 项自检仍全通过。
-- 限制:AP 关中断且不参与调度;8259 的 ExtINT 可能落到 AP 导致设备中断丢失,所以多核下网卡退回轮询(`smp_cpus()>1` 时不再注册 IRQ handler)。真正的多核中断分发需要把外设改走 I/O APIC 并给 AP 建立 IDT/开启中断。
+- AP 停在 `ap_entry` 里循环 `pause` 并累加心跳;`cpus` 打印 CPU 总数、LAPIC/IOAPIC 地址与每 AP 心跳,`tools/test_smp.py` 在 `-smp 2` 下校验启动横幅、2 CPU、心跳递增以及 90 项自检仍全通过;`tools/test_ioapic.py` 在同一配置下校验红边表、定时器 GSI2、键盘/网络/ATA 中断路径。
+- 限制:外设中断已统一走 I/O APIC(定向 BSP LAPIC),但 AP 仍关中断、不参与调度;多核下网卡保持轮询(`smp_cpus()>1` 时不注册 IRQ handler)。真正的多核要每 CPU TSS/GDT/IDT、每 CPU 运行队列、IPI 与自旋锁。
 
 ### 4.8 USB(UHCI + HID 键盘,usb.c)
 
@@ -424,8 +425,8 @@ USER_SIGTRAMP = 0x08847000
 6. 有 32 目录槽、64 文件槽,单文件 3MB,路径/名称上限 64 字符;无盘时文件系统重启即失(有盘时 MuFS 持久化);`write` 超过 3MB 会短写并返回实际字节数;`/dev`、`/proc`、`/etc`、`/bin` 为只读虚拟层
 7. 键盘仅 US QWERTY;PS/2 鼠标在文本桌面按 8×16 单元粗粒度移动,在 `pixel` 中映射到像素坐标;无滚轮/右键菜单/双击标题栏最大化
 8. 桌面是 80×25 字符网格(ISO 路径经 VBE 帧缓冲渲染,`-kernel` 为 VGA 文本);`pixel` 是合成器窗口管理器(每窗口后备缓冲 + 拖动/关闭/聚焦 + 滚动条 + 按钮/输入框/列表/下拉菜单 + 8 级裁剪栈 + 3 倍字号文本窗口标题/2 倍菜单标题),但仍无工具栏与完整排版控件
-9. BSP 用 PIC 处理定时器/键盘/鼠标/网卡中断,未把外设重定向到 I/O APIC;AP 启动后停在 `ap_entry` 自旋(不参与调度、无本地 APIC 定时器),用户进程仍只在 BSP 上由 IRQ0 抢占,内核 shell 本身仍在启动栈上协作运行
+9. 外设中断已统一走 I/O APIC(红边表定向 BSP LAPIC、LAPIC EOI、8259 掩蔽),但 AP 启动后仍停在 `ap_entry` 自旋(不参与调度、无本地 APIC 定时器),用户进程只在 BSP 上由 IRQ0 抢占,内核 shell 仍在启动栈上协作运行
 10. 无内核栈溢出保护(16KB 栈,GUI 深调用链靠它撑着;用户态入口另有 8KB TSS 栈)
 11. 无 guard page / 无 KASLR / panic 信息为寄存器 dump + EBP 链回溯(有 -g,可 addr2line)
 12. NT/PE 兼容尚未开始:执行前端目前只有 ELF32(ROADMAP 阶段 5)
-13. 包管理是**最小实现**:MPK1 是自定义归档(非 tar/deb),安装到 `/opt/<name>/` 且无依赖解析、版本约束、签名/仓库索引;`/usr/bin` 是只读虚拟目录,因此未做 PATH 安装;卸载只删除清单中的文件,不回收空目录
+13. 包管理是自定义归档(MPK1,非 tar/deb):已支持仓库索引(MREPO2 HMAC / MREPO3 RSA-2048 验签)、版本约束与依赖递归安装、整包校验;缺每包独立签名、密钥轮换/吊销、复杂区间求解与多仓库优先级;卸载只删除清单文件,不回收空目录
