@@ -183,6 +183,22 @@ int muos_epoll_wait(int epfd, muos_epoll_event_t* evs, int maxev, int timeout) {
     return syscall4(256, epfd, (int)evs, maxev, timeout);
 }
 
+int muos_eventfd(unsigned initval, int flags) {
+    return syscall2(328, (int)initval, flags);
+}
+
+int muos_timerfd_create(int clockid, int flags) {
+    return syscall2(322, clockid, flags);
+}
+
+int muos_timerfd_settime(int fd, int flags, void* new_val, void* old_val) {
+    return syscall4(325, fd, flags, (int)new_val, (int)old_val);
+}
+
+int muos_timerfd_gettime(int fd, void* cur_val) {
+    return syscall2(326, fd, (int)cur_val);
+}
+
 int muos_clock_nanosleep(int clockid, int flags, void* req, void* rem) {
     return syscall4(267, clockid, flags, (int)req, (int)rem);
 }

@@ -1676,6 +1676,115 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (argc > 1 && arg_is(argv[1], "evfd")) {
+        /* eventfd + timerfd: counter read/write, EFD_SEMAPHORE, poll and
+         * epoll readiness, one-shot and periodic timerfds.  Every syscall
+         * runs unconditionally; ok only accumulates the results. */
+        int ok = 1;
+        unsigned long long val = 0;
+
+        /* eventfd(0): write(5), read returns and clears the counter. */
+        int efd = muos_eventfd(0, 0);
+        unsigned long long five = 5;
+        int cw = muos_write(efd, &five, 8);
+        int cr = muos_read(efd, &val, 8);
+        ok = ok && efd >= 3 && cw == 8 && cr == 8 && val == 5;
+        muos_puts("evfd: counter="); muos_putdec((int)val); muos_puts("\n");
+        muos_close(efd);
+
+        /* EFD_SEMAPHORE: every read consumes exactly one unit. */
+        int sfd = muos_eventfd(3, MUOS_EFD_SEMAPHORE);
+        int ssum = 0;
+        for (int i = 0; i < 3; i++) {
+            val = 0;
+            if (muos_read(sfd, &val, 8) == 8) ssum += (int)val;
+        }
+        ok = ok && sfd >= 3 && ssum == 3;
+        muos_puts("evfd: sema="); muos_putdec(ssum); muos_puts("\n");
+        muos_close(sfd);
+
+        /* poll: empty eventfd is not ready, a write makes it POLLIN. */
+        int pfd = muos_eventfd(0, 0);
+        muos_pollfd_t pe;
+        pe.fd = pfd; pe.events = MUOS_POLLIN; pe.revents = 0;
+        int prc0 = muos_poll(&pe, 1, 0);
+        unsigned long long one = 1;
+        int pwr = muos_write(pfd, &one, 8);
+        pe.revents = 0;
+        int prc1 = muos_poll(&pe, 1, 1);
+        val = 0;
+        int prd = muos_read(pfd, &val, 8);
+        ok = ok && pfd >= 3 && prc0 == 0 && pwr == 8 && prc1 == 1 &&
+             (pe.revents & MUOS_POLLIN) && prd == 8 && val == 1;
+        muos_puts("evfd: poll="); muos_putdec(prc1); muos_puts("\n");
+        muos_close(pfd);
+
+        /* one-shot timerfd: the blocking read returns one expiration after
+         * ~50ms; once drained (now O_NONBLOCK) it reports EAGAIN. */
+        int tfd = muos_timerfd_create(MUOS_CLOCK_MONOTONIC, 0);
+        unsigned its[4] = {0, 0, 0, 50000000u};    /* it_value = 50ms */
+        int src = muos_timerfd_settime(tfd, 0, its, 0);
+        val = 0;
+        int trc = muos_read(tfd, &val, 8);
+        int exp = (int)val;
+        int nbs = muos_fcntl(tfd, MUOS_F_SETFL, MUOS_O_NONBLOCK);
+        val = 0;
+        int empty = muos_read(tfd, &val, 8);
+        ok = ok && tfd >= 3 && src == 0 && trc == 8 && exp == 1 &&
+             nbs == 0 && empty == -11;
+        muos_puts("evfd: timer="); muos_putdec(trc);
+        muos_puts(" exp="); muos_putdec(exp);
+        muos_puts(" empty="); muos_putdec(empty); muos_puts("\n");
+
+        /* Periodic 20ms timer: 60ms of sleep folds several expirations. */
+        unsigned per[4] = {0, 20000000u, 0, 20000000u};
+        int psrc = muos_timerfd_settime(tfd, 0, per, 0);
+        unsigned sl[2] = {0, 60000000u};
+        muos_nanosleep(sl, 0);
+        val = 0;
+        int prd2 = muos_read(tfd, &val, 8);
+        ok = ok && psrc == 0 && prd2 == 8 && val >= 2;
+        muos_puts("evfd: periodic="); muos_putdec((int)val); muos_puts("\n");
+
+        /* epoll: the armed eventfd reports at once, the 20ms timerfd on the
+         * following wait.  Both go through the shared readiness predicates. */
+        int ep = muos_epoll_create1(0);
+        int efd2 = muos_eventfd(1, 0);
+        int tfd2 = muos_timerfd_create(MUOS_CLOCK_MONOTONIC, 0);
+        unsigned near[4] = {0, 0, 0, 20000000u};   /* one-shot 20ms */
+        int tsrc = muos_timerfd_settime(tfd2, 0, near, 0);
+        muos_epoll_event_t ev, out[2];
+        ev.events = MUOS_EPOLLIN; ev.data = 0xE1;
+        int c1 = muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, efd2, &ev);
+        ev.events = MUOS_EPOLLIN; ev.data = 0xE2;
+        int c2 = muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, tfd2, &ev);
+        int n1 = muos_epoll_wait(ep, out, 2, 500);
+        int seen1 = 0;
+        for (int i = 0; i < n1; i++)
+            if (out[i].data == 0xE1) seen1 = 1;
+        val = 0;
+        int drain = muos_read(efd2, &val, 8);   /* clear the eventfd */
+        int n2 = muos_epoll_wait(ep, out, 2, 1000);
+        int seen2 = 0;
+        for (int i = 0; i < n2; i++)
+            if (out[i].data == 0xE2) seen2 = 1;
+        ok = ok && ep >= 3 && efd2 >= 3 && tfd2 >= 3 && tsrc == 0 &&
+             c1 == 0 && c2 == 0 && n1 == 1 && seen1 && drain == 8 &&
+             n2 == 1 && seen2;
+        muos_puts("evfd: epoll="); muos_putdec(n1);
+        muos_puts("/"); muos_putdec(n2); muos_puts("\n");
+        muos_close(tfd2); muos_close(efd2); muos_close(ep);
+        muos_close(tfd);
+
+        /* Instances recycle once their descriptor is closed. */
+        int e2 = muos_eventfd(0, 0);
+        int t2 = muos_timerfd_create(MUOS_CLOCK_MONOTONIC, 0);
+        ok = ok && e2 >= 3 && t2 >= 3;
+        muos_close(e2); muos_close(t2);
+        muos_puts(ok ? "EVFD-OK\n" : "EVFD-BAD\n");
+        return 0;
+    }
+
     if (argc > 1 && arg_is(argv[1], "sse")) {
         /* Two children hammer XMM registers with sched_yield between runs;
          * per-process fxsave/fxrstor must keep every result exact. */

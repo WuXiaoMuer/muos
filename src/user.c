@@ -219,6 +219,32 @@ int user_fd_epoll(int fd) {
     return user_fds[i].ext_vol;
 }
 
+int user_fd_alloc_eventfd(int id) {
+    int fd = fd_alloc_kind(USER_FD_EVENTFD);
+    if (fd < 0) return -1;
+    user_fds[fd].ext_vol = id;
+    return fd;
+}
+
+int user_fd_eventfd(int fd) {
+    int i = fd_index(fd);
+    if (i < 0 || user_fds[i].kind != USER_FD_EVENTFD) return -1;
+    return user_fds[i].ext_vol;
+}
+
+int user_fd_alloc_timerfd(int id) {
+    int fd = fd_alloc_kind(USER_FD_TIMERFD);
+    if (fd < 0) return -1;
+    user_fds[fd].ext_vol = id;
+    return fd;
+}
+
+int user_fd_timerfd(int fd) {
+    int i = fd_index(fd);
+    if (i < 0 || user_fds[i].kind != USER_FD_TIMERFD) return -1;
+    return user_fds[i].ext_vol;
+}
+
 int user_fd_kind(int fd) {
     int i = fd_index(fd);
     if (i < 0 || user_fds[i].kind == USER_FD_FREE) return -1;
@@ -324,6 +350,10 @@ void user_fd_close(int fd) {
     if (i < 0) return;
     if (user_fds[i].kind == USER_FD_EPOLL)
         epoll_release(user_fds[i].ext_vol);
+    else if (user_fds[i].kind == USER_FD_EVENTFD)
+        eventfd_release(user_fds[i].ext_vol);
+    else if (user_fds[i].kind == USER_FD_TIMERFD)
+        timerfd_release(user_fds[i].ext_vol);
     fd_entry_ref(-1, &user_fds[i]);
     memset(&user_fds[i], 0, sizeof(user_fds[i]));
     user_fds[i].fs_slot = -1;
@@ -422,6 +452,19 @@ int user_fd_state_events(void* state, int fd, int events) {
             } else {
                 rev |= USER_POLLERR;
             }
+            break;
+        case USER_FD_EVENTFD:
+            if (e->ext_vol >= 0) {
+                if ((events & USER_POLLIN) && eventfd_readable(e->ext_vol))
+                    rev |= USER_POLLIN;
+                if ((events & USER_POLLOUT) && eventfd_writable(e->ext_vol))
+                    rev |= USER_POLLOUT;
+            }
+            break;
+        case USER_FD_TIMERFD:
+            if (e->ext_vol >= 0 && (events & USER_POLLIN) &&
+                timerfd_readable(e->ext_vol))
+                rev |= USER_POLLIN;
             break;
         default:
             break;

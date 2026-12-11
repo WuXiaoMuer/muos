@@ -19,10 +19,10 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 |---|---|---|
 | 源码行数 | **28,833 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
 | 内核 C 源 | **43 个 `.c`** | `src/*.c` |
-| 系统调用 | **168 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
+| 系统调用 | **178 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **22 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/epoll/fs\_read/glibc/ioapic/mpkg/realso/repo/sdk/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
+| 自动化测试脚本 | **23 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/epoll/evfd/fs\_read/glibc/ioapic/mpkg/realso/repo/sdk/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
 | 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + **仓库索引/依赖/校验** + 真实 glibc 应用集 + WASM MVP(**控制流/浮点/间接调用**) + **设备内 tcc**(含 SDK 头文件/多文件、ext2 外部卷执行) | `test_sdk`/`test_mpkg`/`test_repo`/`test_apps`/`test_wasm`/`test_tcc`/`test_tcc_ext` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
@@ -37,7 +37,7 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 引导 | Multiboot1、El Torito + VBE 线性帧缓冲、**UEFI IA32**(GOP/RSDP/内存图 → Multiboot info → 跳 0x100000) | `verify_release.py`、`test_uefi.py` |
 | 内存 | higher-half 内核、全 RAM 恒等映射、**物理 RAM 上限 3GB**(-m 2G/3G 实测)、物理位图分配器、内核堆(1MB→16MB)、每进程页目录、按需缺页、页级 COW、交换区 | 90 项自检含 >4MB 帧、堆、交换压力;`-m 2G/3G` 启动 + 自检 |
 | 进程/调度 | 8 槽进程/线程、100Hz PIC 抢占、fork/vfork/clone(含 CLONE_VM/FILES/SIGHAND/THREAD/SETTLS)、阻塞 poll/read/accept/wait、信号投递与 sigreturn trampoline | 内嵌测试 + busybox 管道/shell |
-| ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、168 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
+| ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、178 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
 | ELF/动态链接 | ET_EXEC/ET_DYN(PIE)、PT\_INTERP、SysV + GNU hash、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`、静态 TLS 变体 II、`.gnu.version` | `run pie/dyn/tls`、`test_realso.py`、`test_glibc.py` |
 | 文件系统 | **MuFS v3**(4KB 块分配/块位图/8 直接块+单间接块/元数据日志,64 文件、32 目录、单文件 3MB)、FAT32 读写、ext2 读写、`/dev` `/proc` `/etc` `/bin` 虚拟层 | `test_ata.py`(小文件 + 1MB 文件 + 40 文件跨重启)、`test_fs_read.py` |
 | 网络 | RTL8139 / E1000 / virtio-net 三驱动 + IRQ 模式、ARP/IPv4/ICMP/UDP/DHCP、TCP(SACK/TS/WS/快速重传/CUBIC/persist)、socket ABI、AF\_UNIX socketpair | `test_e1000.py`、`test_virtio.py`、`run net/tcp` |
@@ -218,13 +218,21 @@ RESULT: PASS
 - `run epoll` + `tools/test_epoll.py` 4 项 PASS;回归 `run pipe/pipefork`、test_apps、verify_release 全 PASS。
 - 未做:EPOLLET/EPOLLONESHOT、inotify/eventfd/timerfd/signalfd、sendmsg/recvmsg。
 
+### 4M. P7-4 扩展:eventfd + timerfd(同日)
+
+- `eventfd(323)/eventfd2(328)`:64 位计数实例(8 个),`EFD_SEMAPHORE` 每次读消耗 1、否则读走整个计数并清零;`write` 累加(全 1 值 EINVAL、溢出时阻塞/非阻塞 EAGAIN);支持 `EFD_NONBLOCK/EFD_CLOEXEC`。
+- `timerfd_create(322)/settime(325)/gettime(326)`:一次性/周期定时,相对时间与 `TFD_TIMER_ABSTIME`(MONOTONIC 直接映射 PIT tick,REALTIME 按 RTC 纪元折算),到期次数惰性折算后由 `read` 返回 8 字节计数,周期定时按错过的整周期累加。
+- 两种 fd 作为 `USER_FD_EVENTFD/USER_FD_TIMERFD` 进入用户 fd 表(`ext_vol` 存实例 id),关闭时释放实例;就绪判定同时接入 `fd_read_ready/fd_write_ready`(poll/epoll)与阻塞 poll 快照路径;阻塞读用 PIT 轮询,遇信号返回 EINTR。
+- `run evfd` + `tools/test_evfd.py` 4 项 PASS(计数/信号量、poll/epoll 就绪、一次性与周期定时、EAGAIN 与实例回收);回归 test_epoll、test_fs_read、`build.ps1 -Iso` + verify_release 全 PASS(test_apps 因 `build/glibc` 物料缺失未能运行,与本次改动无关)。
+- 未做:inotify、signalfd、sendmsg/recvmsg;`dup` 出的 eventfd/timerfd 副本共享实例,关闭任一副本即释放。
+
 ---
 
 ## 5. 与「Linux 级别」的距离(估算,按三层)
 
 | 层次 | 完成度(估计) | 说明 |
 |---|---|---|
-| **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`epoll`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
+| **ABI/二进制兼容** | ~65% | i386 `int 0x80` 主路径、常用 fs/net/ipc/信号/线程 syscall 可用;真实 glibc 2.36 与 musl 二进制可运行。缺:`clone3`/`futex` 全语义、`io_uring`、`inotify`、`seccomp`、命名空间、`ptrace`、`userfaultfd` |
 | **内核功能对齐** | ~28% | 有抢占调度、**每进程 FPU/SIMD 上下文**、COW、按需分页、交换、SMP 启动 + **I/O APIC 中断路由 + AP 本地 LAPIC 定时器**、三种网卡、AC'97、USB HID、VBE/WM;缺:统一页缓存、完整 VFS(符号链接/硬链接/inode 语义)、ext4、块层/IO 调度、POSIX 定时器/多核调度、USB 存储、权限/能力模型 |
 | **生态对齐** | ~20% | 有 SDK、MPK1 v2 包格式、`mpkg`(索引/依赖约束/最高版本/**RSA-2048 验签**)、真实 glibc 运行时/coreutils、WASM MVP(控制流/浮点/i64/间接调用)与**设备内 tcc**(多文件、SDK 头文件、ext2 执行);缺:复杂版本区间求解、密钥轮换/吊销与每包签名、WASM SIMD/JIT、动态链接器覆盖面(多线程 glibc、`dlopen`、IFUNC 用户库)、X11/Wayland、完整 shell 生态、驱动模型、文件系统工具链 |
 

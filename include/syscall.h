@@ -13,4 +13,13 @@ void syscall_handler(registers_t* regs);
  * user_fd_close).  Ids that are not in use are ignored. */
 void epoll_release(int id);
 
+/* eventfd/timerfd instances use the same fd-table integration as epoll
+ * (ext_vol carries the instance id).  The readiness predicates are shared
+ * by poll/epoll, so they are exported for user.c's snapshot poll path. */
+void    eventfd_release(int id);
+void    timerfd_release(int id);
+bool_t  eventfd_readable(int id);
+bool_t  eventfd_writable(int id);
+bool_t  timerfd_readable(int id);
+
 #endif

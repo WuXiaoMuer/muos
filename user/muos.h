@@ -137,6 +137,18 @@ int muos_epoll_create1(int flags);
 int muos_epoll_ctl(int epfd, int op, int fd, muos_epoll_event_t* ev);
 int muos_epoll_wait(int epfd, muos_epoll_event_t* evs, int maxev, int timeout);
 
+/* eventfd / timerfd: both are 8-byte-counter fds backed by kernel instances
+ * (the fd table stores the instance id).  Readiness feeds poll/epoll. */
+#define MUOS_EFD_SEMAPHORE 1
+#define MUOS_TFD_TIMER_ABSTIME 1
+#define MUOS_CLOCK_REALTIME  0
+#define MUOS_CLOCK_MONOTONIC 1
+int muos_eventfd(unsigned initval, int flags);
+int muos_timerfd_create(int clockid, int flags);
+/* new_val/old_val point at {it_interval{sec,nsec}, it_value{sec,nsec}}. */
+int muos_timerfd_settime(int fd, int flags, void* new_val, void* old_val);
+int muos_timerfd_gettime(int fd, void* cur_val);
+
 int  muos_nanosleep(unsigned* req /* {sec,nsec} */, unsigned* rem);
 int  muos_readlink(const char* path, char* buf, unsigned size);
 int  muos_chown(const char* path, int uid, int gid);

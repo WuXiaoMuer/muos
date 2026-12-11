@@ -70,6 +70,13 @@ static bool_t vfs_mount_present(int vol);
 static bool_t vfs_mount_stat(int vol, const char* sub, bool_t* is_dir,
                              uint32_t* size);
 
+/* eventfd/timerfd helpers, implemented next to the epoll block below;
+ * do_read/do_write (which appear earlier) use them. */
+static bool_t eventfd_take(int id, uint64_t* out);
+static bool_t eventfd_put(int id, uint64_t val);
+static bool_t timerfd_take(int id, uint64_t* out);
+static void   sleep_ticks(uint32_t ticks);
+
 /* Linux i386 syscall numbers (the ABI MuOS targets). This is the starter
  * set needed by freestanding user programs; anything else is rejected
  * with -ENOSYS and logged to serial so real binaries can drive the TODO
@@ -216,6 +223,11 @@ static bool_t vfs_mount_stat(int vol, const char* sub, bool_t* is_dir,
 #define SYS_epoll_wait      256
 #define SYS_epoll_pwait     319
 #define SYS_epoll_create1   329
+#define SYS_eventfd         323
+#define SYS_eventfd2        328
+#define SYS_timerfd_create  322
+#define SYS_timerfd_settime 325
+#define SYS_timerfd_gettime 326
 #define SYS_sendfile64      239
 #define SYS_statx           383
 
@@ -518,6 +530,22 @@ static uint32_t do_write(uint32_t fd, uint32_t buf, uint32_t count) {
             int n = pipe_write(id, (const char*)buf, count);
             return n < 0 ? err(ERR_EAGAIN) : (uint32_t)n;
         }
+        case USER_FD_EVENTFD: {
+            if (count < 8) return err(ERR_EINVAL);
+            int id = user_fd_eventfd((int)fd);
+            if (id < 0) return err(ERR_EBADF);
+            uint64_t v = 0;
+            memcpy(&v, (const void*)buf, 8);
+            if (v == 0xFFFFFFFFFFFFFFFFull) return err(ERR_EINVAL);
+            for (;;) {
+                if (eventfd_put(id, v)) return 8;
+                if (user_fd_flags((int)fd) & O_NONBLOCK) return err(ERR_EAGAIN);
+                if (proc_signal_pending()) return err(ERR_EINTR);
+                sleep_ticks(1);
+            }
+        }
+        case USER_FD_TIMERFD:
+            return err(ERR_EINVAL);   /* timerfds only report expirations */
         case USER_FD_DEV_ATA: {
             uint32_t off = user_fd_offset((int)fd);
             int n = ata_write_bytes(off, (const void*)buf, count);
@@ -596,6 +624,36 @@ static uint32_t do_read(registers_t* regs, uint32_t fd, uint32_t buf,
                     return 0;     /* a writer fills the buffer and eax */
             }
             return n < 0 ? err(ERR_EBADF) : (uint32_t)n;
+        }
+        case USER_FD_EVENTFD: {
+            if (count < 8) return err(ERR_EINVAL);
+            int id = user_fd_eventfd((int)fd);
+            if (id < 0) return err(ERR_EBADF);
+            for (;;) {
+                uint64_t v = 0;
+                if (eventfd_take(id, &v)) {
+                    memcpy((void*)buf, &v, 8);
+                    return 8;
+                }
+                if (user_fd_flags((int)fd) & O_NONBLOCK) return err(ERR_EAGAIN);
+                if (proc_signal_pending()) return err(ERR_EINTR);
+                sleep_ticks(1);
+            }
+        }
+        case USER_FD_TIMERFD: {
+            if (count < 8) return err(ERR_EINVAL);
+            int id = user_fd_timerfd((int)fd);
+            if (id < 0) return err(ERR_EBADF);
+            for (;;) {
+                uint64_t v = 0;
+                if (timerfd_take(id, &v)) {
+                    memcpy((void*)buf, &v, 8);
+                    return 8;
+                }
+                if (user_fd_flags((int)fd) & O_NONBLOCK) return err(ERR_EAGAIN);
+                if (proc_signal_pending()) return err(ERR_EINTR);
+                sleep_ticks(1);
+            }
         }
         case USER_FD_DEV_ATA: {
             uint32_t off = user_fd_offset((int)fd);
@@ -3049,6 +3107,10 @@ static bool_t fd_read_ready(int fd) {
             return (id >= 0 && (pipe_fill(id) > 0 || pipe_writers(id) == 0))
                    ? true : false;
         }
+        case USER_FD_EVENTFD:
+            return eventfd_readable(user_fd_eventfd(fd));
+        case USER_FD_TIMERFD:
+            return timerfd_readable(user_fd_timerfd(fd));
         default:
             return false;
     }
@@ -3073,6 +3135,8 @@ static bool_t fd_write_ready(int fd) {
             int id = user_fd_pipe_id(fd);
             return (id >= 0 && pipe_fill(id) < PIPE_BUF_SIZE) ? true : false;
         }
+        case USER_FD_EVENTFD:
+            return eventfd_writable(user_fd_eventfd(fd));
         default:
             return false;     /* reading ends, VFILE and DIR are not writable */
     }
@@ -3431,6 +3495,238 @@ static int do_epoll_wait(int epfd, uint32_t evptr, int maxev, int timeout) {
         if (proc_signal_pending()) return err(ERR_EINTR);
         sleep_ticks(1);
     }
+}
+
+/* ---- eventfd / timerfd --------------------------------------------------
+ * Same shape as the epoll subset above: a static instance table, the fd
+ * carries the instance id in ext_vol, and poll/epoll readiness reuses the
+ * predicates implemented here.  Blocking reads park on the PIT like
+ * epoll_wait does (there is no per-object wait queue yet). */
+
+#define EVENTFD_MAX_INST 8
+#define TIMERFD_MAX_INST 8
+#define EFD_SEMAPHORE    1u
+#define TFD_TIMER_ABSTIME 1u
+
+typedef struct {
+    bool_t   used;
+    uint32_t owner;
+    uint64_t count;
+    uint32_t sema;      /* EFD_SEMAPHORE: every read returns 1 */
+} eventfd_inst_t;
+
+typedef struct {
+    bool_t   used;
+    uint32_t owner;
+    int      clockid;    /* 0 = CLOCK_REALTIME, 1 = CLOCK_MONOTONIC */
+    uint32_t interval;   /* reload period in PIT ticks; 0 = one-shot */
+    uint32_t next;       /* next expiry tick; 0 = disarmed */
+    uint64_t expirations;
+} timerfd_inst_t;
+
+static eventfd_inst_t evfd_inst[EVENTFD_MAX_INST];
+static timerfd_inst_t tfd_inst[TIMERFD_MAX_INST];
+
+void eventfd_release(int id) {
+    if (id >= 0 && id < EVENTFD_MAX_INST) {
+        evfd_inst[id].used = false;
+        evfd_inst[id].count = 0;
+    }
+}
+
+void timerfd_release(int id) {
+    if (id >= 0 && id < TIMERFD_MAX_INST) {
+        tfd_inst[id].used = false;
+        tfd_inst[id].next = 0;
+    }
+}
+
+static int eventfd_alloc(uint32_t owner) {
+    for (int i = 0; i < EVENTFD_MAX_INST; i++) {
+        if (evfd_inst[i].used && proc_find(evfd_inst[i].owner)) continue;
+        memset(&evfd_inst[i], 0, sizeof(evfd_inst[i]));
+        evfd_inst[i].used = true;
+        evfd_inst[i].owner = owner;
+        return i;
+    }
+    return -1;
+}
+
+static int timerfd_alloc(uint32_t owner) {
+    for (int i = 0; i < TIMERFD_MAX_INST; i++) {
+        if (tfd_inst[i].used && proc_find(tfd_inst[i].owner)) continue;
+        memset(&tfd_inst[i], 0, sizeof(tfd_inst[i]));
+        tfd_inst[i].used = true;
+        tfd_inst[i].owner = owner;
+        return i;
+    }
+    return -1;
+}
+
+bool_t eventfd_readable(int id) {
+    return (id >= 0 && id < EVENTFD_MAX_INST && evfd_inst[id].used &&
+            evfd_inst[id].count > 0) ? true : false;
+}
+
+bool_t eventfd_writable(int id) {
+    return (id >= 0 && id < EVENTFD_MAX_INST && evfd_inst[id].used &&
+            evfd_inst[id].count <= 0xFFFFFFFFFFFFFFFEull) ? true : false;
+}
+
+static bool_t eventfd_take(int id, uint64_t* out) {
+    if (!eventfd_readable(id)) return false;
+    if (evfd_inst[id].sema) {
+        evfd_inst[id].count--;
+        *out = 1;
+    } else {
+        *out = evfd_inst[id].count;
+        evfd_inst[id].count = 0;
+    }
+    return true;
+}
+
+static bool_t eventfd_put(int id, uint64_t v) {
+    if (!eventfd_writable(id)) return false;
+    evfd_inst[id].count += v;
+    return true;
+}
+
+/* Fold elapsed periods into the expiration counter lazily: readiness checks
+ * and reads drive the accounting, so no timer-IRQ hook is needed. */
+static void timerfd_advance(int id) {
+    if (id < 0 || id >= TIMERFD_MAX_INST || !tfd_inst[id].used) return;
+    timerfd_inst_t* t = &tfd_inst[id];
+    if (!t->next) return;
+    uint32_t now = pit_get_ticks();
+    if ((int32_t)(now - t->next) < 0) return;
+    if (t->interval) {
+        uint32_t missed = (now - t->next) / t->interval + 1;
+        t->expirations += missed;
+        t->next += missed * t->interval;
+    } else {
+        t->expirations++;
+        t->next = 0;
+    }
+}
+
+bool_t timerfd_readable(int id) {
+    timerfd_advance(id);
+    return (id >= 0 && id < TIMERFD_MAX_INST && tfd_inst[id].used &&
+            tfd_inst[id].expirations > 0) ? true : false;
+}
+
+static bool_t timerfd_take(int id, uint64_t* out) {
+    if (!timerfd_readable(id)) return false;
+    *out = tfd_inst[id].expirations;
+    tfd_inst[id].expirations = 0;
+    return true;
+}
+
+static int do_eventfd(uint32_t initval, int flags) {
+    if (flags & ~(int)(EFD_SEMAPHORE | O_NONBLOCK | EPOLL_CLOEXEC))
+        return err(ERR_EINVAL);
+    proc_t* cur = proc_current();
+    int id = eventfd_alloc(cur ? cur->pid : 0);
+    if (id < 0) return err(ERR_ENOMEM);
+    int fd = user_fd_alloc_eventfd(id);
+    if (fd < 0) {
+        eventfd_release(id);
+        return err(ERR_EMFILE);
+    }
+    evfd_inst[id].count = initval;
+    evfd_inst[id].sema = (flags & EFD_SEMAPHORE) ? 1u : 0u;
+    if (flags & O_NONBLOCK) user_fd_set_flags(fd, O_NONBLOCK);
+    if (flags & EPOLL_CLOEXEC) user_fd_set_fdflags(fd, USER_FD_CLOEXEC);
+    return fd;
+}
+
+static int do_timerfd_create(int clockid, int flags) {
+    if (clockid != 0 && clockid != 1) return err(ERR_EINVAL);
+    if (flags & ~(int)(O_NONBLOCK | EPOLL_CLOEXEC)) return err(ERR_EINVAL);
+    proc_t* cur = proc_current();
+    int id = timerfd_alloc(cur ? cur->pid : 0);
+    if (id < 0) return err(ERR_ENOMEM);
+    int fd = user_fd_alloc_timerfd(id);
+    if (fd < 0) {
+        timerfd_release(id);
+        return err(ERR_EMFILE);
+    }
+    tfd_inst[id].clockid = clockid;
+    if (flags & O_NONBLOCK) user_fd_set_flags(fd, O_NONBLOCK);
+    if (flags & EPOLL_CLOEXEC) user_fd_set_fdflags(fd, USER_FD_CLOEXEC);
+    return fd;
+}
+
+/* Absolute deadlines map 1:1 onto PIT ticks for CLOCK_MONOTONIC and onto the
+ * RTC epoch for CLOCK_REALTIME (matching clock_gettime). */
+static uint32_t timerfd_deadline(int clockid, uint32_t sec, uint32_t nsec) {
+    if (clockid == 1) {                     /* CLOCK_MONOTONIC */
+        uint32_t ticks = timespec_ticks(sec, nsec);
+        return ticks ? ticks : 1;
+    }
+    uint32_t now = rtc_now();
+    if (sec <= now) return pit_get_ticks() + 1;
+    return pit_get_ticks() + timespec_ticks(sec - now, nsec);
+}
+
+static int do_timerfd_settime(int fd, int flags, uint32_t new_ptr,
+                              uint32_t old_ptr) {
+    int id = user_fd_timerfd(fd);
+    if (id < 0) return err(ERR_EBADF);
+    if (flags & ~(int)TFD_TIMER_ABSTIME) return err(ERR_EINVAL);
+    if (!user_ptr_ok(new_ptr, 16)) return err(ERR_EFAULT);
+    if (old_ptr && !user_ptr_ok(old_ptr, 16)) return err(ERR_EFAULT);
+
+    timerfd_inst_t* t = &tfd_inst[id];
+    if (old_ptr) {                          /* report the replaced timer */
+        uint32_t rem = 0;
+        if (t->next) {
+            uint32_t now = pit_get_ticks();
+            rem = (int32_t)(t->next - now) > 0 ? t->next - now : 0;
+        }
+        *(uint32_t*)(old_ptr + 0) = t->interval / 100u;
+        *(uint32_t*)(old_ptr + 4) = (t->interval % 100u) * 10000000u;
+        *(uint32_t*)(old_ptr + 8) = rem / 100u;
+        *(uint32_t*)(old_ptr + 12) = (rem % 100u) * 10000000u;
+    }
+
+    uint32_t iv_sec = *(const uint32_t*)(new_ptr + 0);
+    uint32_t iv_nsec = *(const uint32_t*)(new_ptr + 4);
+    uint32_t val_sec = *(const uint32_t*)(new_ptr + 8);
+    uint32_t val_nsec = *(const uint32_t*)(new_ptr + 12);
+    if (iv_nsec >= 1000000000u || val_nsec >= 1000000000u)
+        return err(ERR_EINVAL);
+
+    t->interval = timespec_ticks(iv_sec, iv_nsec);
+    if (t->interval == 0 && (iv_sec || iv_nsec)) t->interval = 1;
+    t->expirations = 0;
+    if (!val_sec && !val_nsec) {
+        t->next = 0;                        /* disarm */
+    } else if (flags & TFD_TIMER_ABSTIME) {
+        t->next = timerfd_deadline(t->clockid, val_sec, val_nsec);
+    } else {
+        uint32_t delta = timespec_ticks(val_sec, val_nsec);
+        t->next = pit_get_ticks() + (delta ? delta : 1);
+    }
+    return 0;
+}
+
+static int do_timerfd_gettime(int fd, uint32_t cur_ptr) {
+    int id = user_fd_timerfd(fd);
+    if (id < 0) return err(ERR_EBADF);
+    if (!user_ptr_ok(cur_ptr, 16)) return err(ERR_EFAULT);
+    timerfd_advance(id);
+    timerfd_inst_t* t = &tfd_inst[id];
+    uint32_t rem = 0;
+    if (t->next) {
+        uint32_t now = pit_get_ticks();
+        rem = (int32_t)(t->next - now) > 0 ? t->next - now : 0;
+    }
+    *(uint32_t*)(cur_ptr + 0) = t->interval / 100u;
+    *(uint32_t*)(cur_ptr + 4) = (t->interval % 100u) * 10000000u;
+    *(uint32_t*)(cur_ptr + 8) = rem / 100u;
+    *(uint32_t*)(cur_ptr + 12) = (rem % 100u) * 10000000u;
+    return 0;
 }
 
 /* There is no scheduler to put the process to sleep, so nanosleep parks the
@@ -5060,6 +5356,22 @@ void syscall_handler(registers_t* regs) {
         case SYS_epoll_wait:
         case SYS_epoll_pwait:
             ret = do_epoll_wait(regs->ebx, regs->ecx, regs->edx, regs->esi);
+            break;
+        case SYS_eventfd:
+            ret = do_eventfd(regs->ebx, 0);
+            break;
+        case SYS_eventfd2:
+            ret = do_eventfd(regs->ebx, (int)regs->ecx);
+            break;
+        case SYS_timerfd_create:
+            ret = do_timerfd_create((int)regs->ebx, (int)regs->ecx);
+            break;
+        case SYS_timerfd_settime:
+            ret = do_timerfd_settime((int)regs->ebx, (int)regs->ecx,
+                                     regs->edx, regs->esi);
+            break;
+        case SYS_timerfd_gettime:
+            ret = do_timerfd_gettime((int)regs->ebx, regs->ecx);
             break;
         case SYS_poll:
             ret = do_poll(regs, regs->ebx, regs->ecx, regs->edx);

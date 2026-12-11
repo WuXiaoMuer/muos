@@ -72,7 +72,9 @@ typedef enum {
     USER_FD_MODULE,         /* raw Multiboot -initrd module (read-only) */
     USER_FD_PIPE_READ,
     USER_FD_PIPE_WRITE,
-    USER_FD_EPOLL           /* epoll instance (ext_vol carries the id) */
+    USER_FD_EPOLL,          /* epoll instance (ext_vol carries the id) */
+    USER_FD_EVENTFD,        /* eventfd counter instance (ext_vol = id) */
+    USER_FD_TIMERFD         /* timerfd instance (ext_vol = id) */
 } user_fd_kind_t;
 
 void     user_fds_reset(void);
@@ -88,6 +90,10 @@ int      user_fd_alloc_pipe(int pipe_id, bool_t write_end);
 int      user_fd_pipe_id(int fd);
 int      user_fd_alloc_epoll(int ep_id);
 int      user_fd_epoll(int fd);
+int      user_fd_alloc_eventfd(int id);
+int      user_fd_eventfd(int fd);
+int      user_fd_alloc_timerfd(int id);
+int      user_fd_timerfd(int fd);
 int      user_fd_kind(int fd);
 bool_t   user_fd_is_dir(int fd);
 const char* user_fd_dir_path(int fd);
