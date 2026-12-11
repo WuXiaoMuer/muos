@@ -21,5 +21,10 @@ void    timerfd_release(int id);
 bool_t  eventfd_readable(int id);
 bool_t  eventfd_writable(int id);
 bool_t  timerfd_readable(int id);
+void    signalfd_release(int id);
+bool_t  signalfd_readable(int id);
+/* Consume the lowest pending signal matching a signalfd instance for its
+ * owner; proc.c uses this to complete blocked signalfd reads. */
+bool_t  signalfd_consume(uint32_t owner_pid, int id, uint32_t* signo);
 
 #endif

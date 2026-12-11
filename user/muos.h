@@ -148,6 +148,10 @@ int muos_timerfd_create(int clockid, int flags);
 /* new_val/old_val point at {it_interval{sec,nsec}, it_value{sec,nsec}}. */
 int muos_timerfd_settime(int fd, int flags, void* new_val, void* old_val);
 int muos_timerfd_gettime(int fd, void* cur_val);
+/* signalfd: signals blocked by the reader are consumed as 128-byte
+ * signalfd_siginfo records (only ssi_signo is filled). fd -1 creates one. */
+#define MUOS_SFD_NONBLOCK MUOS_O_NONBLOCK
+int muos_signalfd(int fd, const void* mask, unsigned size, int flags);
 
 int  muos_nanosleep(unsigned* req /* {sec,nsec} */, unsigned* rem);
 int  muos_readlink(const char* path, char* buf, unsigned size);

@@ -245,6 +245,19 @@ int user_fd_timerfd(int fd) {
     return user_fds[i].ext_vol;
 }
 
+int user_fd_alloc_signalfd(int id) {
+    int fd = fd_alloc_kind(USER_FD_SIGNALFD);
+    if (fd < 0) return -1;
+    user_fds[fd].ext_vol = id;
+    return fd;
+}
+
+int user_fd_signalfd(int fd) {
+    int i = fd_index(fd);
+    if (i < 0 || user_fds[i].kind != USER_FD_SIGNALFD) return -1;
+    return user_fds[i].ext_vol;
+}
+
 int user_fd_kind(int fd) {
     int i = fd_index(fd);
     if (i < 0 || user_fds[i].kind == USER_FD_FREE) return -1;
@@ -354,6 +367,8 @@ void user_fd_close(int fd) {
         eventfd_release(user_fds[i].ext_vol);
     else if (user_fds[i].kind == USER_FD_TIMERFD)
         timerfd_release(user_fds[i].ext_vol);
+    else if (user_fds[i].kind == USER_FD_SIGNALFD)
+        signalfd_release(user_fds[i].ext_vol);
     fd_entry_ref(-1, &user_fds[i]);
     memset(&user_fds[i], 0, sizeof(user_fds[i]));
     user_fds[i].fs_slot = -1;
@@ -466,6 +481,11 @@ int user_fd_state_events(void* state, int fd, int events) {
                 timerfd_readable(e->ext_vol))
                 rev |= USER_POLLIN;
             break;
+        case USER_FD_SIGNALFD:
+            if (e->ext_vol >= 0 && (events & USER_POLLIN) &&
+                signalfd_readable(e->ext_vol))
+                rev |= USER_POLLIN;
+            break;
         default:
             break;
     }
@@ -485,6 +505,13 @@ int user_fd_state_pipe(void* state, int fd) {
     if (s[fd].kind != USER_FD_PIPE_READ && s[fd].kind != USER_FD_PIPE_WRITE)
         return -1;
     return s[fd].pipe_id;
+}
+
+int user_fd_state_signalfd(void* state, int fd) {
+    const user_fd_t* s = (const user_fd_t*)state;
+    if (!s || fd < 0 || fd >= USER_FD_MAX) return -1;
+    if (s[fd].kind != USER_FD_SIGNALFD) return -1;
+    return s[fd].ext_vol;
 }
 
 void user_get_brk_state(uint32_t* base, uint32_t* cur) {

@@ -74,7 +74,8 @@ typedef enum {
     USER_FD_PIPE_WRITE,
     USER_FD_EPOLL,          /* epoll instance (ext_vol carries the id) */
     USER_FD_EVENTFD,        /* eventfd counter instance (ext_vol = id) */
-    USER_FD_TIMERFD         /* timerfd instance (ext_vol = id) */
+    USER_FD_TIMERFD,        /* timerfd instance (ext_vol = id) */
+    USER_FD_SIGNALFD        /* signalfd instance (ext_vol = id) */
 } user_fd_kind_t;
 
 void     user_fds_reset(void);
@@ -94,6 +95,8 @@ int      user_fd_alloc_eventfd(int id);
 int      user_fd_eventfd(int fd);
 int      user_fd_alloc_timerfd(int id);
 int      user_fd_timerfd(int fd);
+int      user_fd_alloc_signalfd(int id);
+int      user_fd_signalfd(int fd);
 int      user_fd_kind(int fd);
 bool_t   user_fd_is_dir(int fd);
 const char* user_fd_dir_path(int fd);
@@ -129,6 +132,7 @@ void     user_fd_close(int fd);
 int      user_fd_state_events(void* state, int fd, int events);
 int      user_fd_state_kind(void* state, int fd);
 int      user_fd_state_pipe(void* state, int fd);
+int      user_fd_state_signalfd(void* state, int fd);
 
 /* Single-process cwd used for relative path resolution ("/" at launch). */
 const char* user_cwd_get(void);

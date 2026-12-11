@@ -10,6 +10,7 @@
 #include "net.h"
 #include "keyboard.h"
 #include "serial.h"
+#include "syscall.h"
 
 static proc_t procs[PROC_MAX];
 static proc_t* current_proc = NULL;
@@ -586,6 +587,11 @@ void proc_signal_inherit(proc_t* child, proc_t* parent) {
     child->sig_blocked = parent->sig_blocked;
 }
 
+/* Defined below proc_read_check; completes a blocked signalfd read when
+ * the just-delivered signal matches the fd's mask. */
+static bool_t proc_read_signalfd(proc_t* p);
+static void   proc_wake_pollers(void);
+
 int proc_signal_send(uint32_t pid, int sig) {
     if (sig < 0 || sig >= PROC_NSIG) return -22;   /* EINVAL */
 
@@ -607,9 +613,18 @@ int proc_signal_send(uint32_t pid, int sig) {
             proc_t* p = &procs[i];
             if (!p->used || p->pid == 1 || p->state == PROC_ZOMBIE) continue;
             p->sig_pending |= bit;
-            if (p->state == PROC_BLOCKED) p->state = PROC_READY;
+            if (p->state == PROC_BLOCKED) {
+                if (!(p->wait_kind == PROC_WAIT_READ && proc_read_signalfd(p)) &&
+                    p->wait_kind != PROC_WAIT_NONE) {
+                    p->eax = (uint32_t)-4;         /* -EINTR */
+                    p->wait_kind = PROC_WAIT_NONE;
+                    p->blk_has_deadline = false;
+                }
+                p->state = PROC_READY;
+            }
             hit = 1;
         }
+        proc_wake_pollers();
         return hit ? 0 : -3;
     }
 
@@ -619,15 +634,21 @@ int proc_signal_send(uint32_t pid, int sig) {
     if (t->state == PROC_ZOMBIE) return 0;
     t->sig_pending |= bit;
     /* Every blocking point in MuOS is interruptible: a signal wakes it
-     * with EINTR in eax; the handler runs at the next tick/syscall exit. */
+     * with EINTR in eax; the handler runs at the next tick/syscall exit.
+     * The exception is a reader blocked on a signalfd that matches this
+     * signal: it takes the signal as data (eax=128), not EINTR. */
     if (t->state == PROC_BLOCKED) {
-        if (t->wait_kind != PROC_WAIT_NONE) {
-            t->eax = (uint32_t)-4;              /* -EINTR */
+        if (!(t->wait_kind == PROC_WAIT_READ && proc_read_signalfd(t)) &&
+            t->wait_kind != PROC_WAIT_NONE) {
+            t->eax = (uint32_t)-4;                 /* -EINTR */
             t->wait_kind = PROC_WAIT_NONE;
             t->blk_has_deadline = false;
         }
         t->state = PROC_READY;
     }
+    /* Blocked pollers holding this signalfd in their snapshot re-evaluate
+     * readiness against the owner's pending set. */
+    proc_wake_pollers();
     return 0;
 }
 
@@ -1185,6 +1206,9 @@ static void proc_read_check(proc_t* p) {
         uint8_t* dst = proc_user_ptr(p, p->blk_ptr);
         if (dst) dst[0] = (uint8_t)c;
         p->eax = 1;
+    } else if (kind == USER_FD_SIGNALFD) {
+        if (!proc_read_signalfd(p)) return;    /* nothing matching yet */
+        return;                                /* helper cleared the wait */
     } else {
         return;                                 /* never blocks on other kinds */
     }
@@ -1199,6 +1223,31 @@ static void proc_wake_readers(void) {
         if (p->state != PROC_BLOCKED || p->wait_kind != PROC_WAIT_READ) continue;
         proc_read_check(p);
     }
+}
+
+/* Complete a blocked signalfd read: consume the lowest pending signal
+ * matching the fd's mask from the owning process and write the 128-byte
+ * signalfd_siginfo (ssi_signo only) into the reader's user buffer.
+ * Returns false when the fd is not a signalfd or nothing matches. */
+static bool_t proc_read_signalfd(proc_t* p) {
+    if (!p->fd_state || p->blk_ptr == 0 || p->blk_len < 128 || p->blk_fd < 0)
+        return false;
+    if (user_fd_state_kind(p->fd_state, p->blk_fd) != USER_FD_SIGNALFD)
+        return false;
+    int id = user_fd_state_signalfd(p->fd_state, p->blk_fd);
+    uint32_t signo = 0;
+    if (!signalfd_consume(p->pid, id, &signo)) return false;
+    uint8_t* dst = proc_user_ptr(p, p->blk_ptr);
+    if (!dst) {
+        p->eax = (uint32_t)-14;                /* -EFAULT */
+    } else {
+        memset(dst, 0, 128);
+        *(uint32_t*)dst = signo;
+        p->eax = 128;
+    }
+    p->wait_kind = PROC_WAIT_NONE;
+    p->state = PROC_READY;
+    return true;
 }
 
 void proc_notify_console(void) {

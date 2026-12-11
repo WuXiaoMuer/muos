@@ -75,6 +75,7 @@ static bool_t vfs_mount_stat(int vol, const char* sub, bool_t* is_dir,
 static bool_t eventfd_take(int id, uint64_t* out);
 static bool_t eventfd_put(int id, uint64_t val);
 static bool_t timerfd_take(int id, uint64_t* out);
+static uint32_t signalfd_take(int id);
 static void   sleep_ticks(uint32_t ticks);
 
 /* Linux i386 syscall numbers (the ABI MuOS targets). This is the starter
@@ -228,6 +229,8 @@ static void   sleep_ticks(uint32_t ticks);
 #define SYS_timerfd_create  322
 #define SYS_timerfd_settime 325
 #define SYS_timerfd_gettime 326
+#define SYS_signalfd        321
+#define SYS_signalfd4       327
 #define SYS_sendfile64      239
 #define SYS_statx           383
 
@@ -546,6 +549,8 @@ static uint32_t do_write(uint32_t fd, uint32_t buf, uint32_t count) {
         }
         case USER_FD_TIMERFD:
             return err(ERR_EINVAL);   /* timerfds only report expirations */
+        case USER_FD_SIGNALFD:
+            return err(ERR_EINVAL);   /* signalfds are read-only */
         case USER_FD_DEV_ATA: {
             uint32_t off = user_fd_offset((int)fd);
             int n = ata_write_bytes(off, (const void*)buf, count);
@@ -653,6 +658,34 @@ static uint32_t do_read(registers_t* regs, uint32_t fd, uint32_t buf,
                 if (user_fd_flags((int)fd) & O_NONBLOCK) return err(ERR_EAGAIN);
                 if (proc_signal_pending()) return err(ERR_EINTR);
                 sleep_ticks(1);
+            }
+        }
+        case USER_FD_SIGNALFD: {
+            if (count < 128) return err(ERR_EINVAL);
+            int id = user_fd_signalfd((int)fd);
+            if (id < 0) return err(ERR_EBADF);
+            for (;;) {
+                uint32_t signo = signalfd_take(id);
+                if (signo) {
+                    /* 128-byte signalfd_siginfo; only ssi_signo is filled,
+                     * the rest of the MuOS signal model has no queue. */
+                    memset((void*)buf, 0, 128);
+                    *(uint32_t*)buf = signo;
+                    return 128;
+                }
+                if (user_fd_flags((int)fd) & O_NONBLOCK) return err(ERR_EAGAIN);
+                /* Park like the console/pipe reads: the scheduler only
+                 * preempts at the ring3 boundary, so a kernel spin loop
+                 * would starve the process that is about to send.  A
+                 * directed signal completes the read with eax=128 (or
+                 * wakes it with -EINTR when the signal does not match). */
+                proc_t* p = proc_current();
+                if (p && p->pid != 1 &&
+                    proc_block_current_ext(regs, PROC_WAIT_READ, buf,
+                                           (int32_t)count, 0, false,
+                                           (int32_t)fd))
+                    return 0;
+                return err(ERR_EAGAIN);
             }
         }
         case USER_FD_DEV_ATA: {
@@ -3111,6 +3144,8 @@ static bool_t fd_read_ready(int fd) {
             return eventfd_readable(user_fd_eventfd(fd));
         case USER_FD_TIMERFD:
             return timerfd_readable(user_fd_timerfd(fd));
+        case USER_FD_SIGNALFD:
+            return signalfd_readable(user_fd_signalfd(fd));
         default:
             return false;
     }
@@ -3727,6 +3762,108 @@ static int do_timerfd_gettime(int fd, uint32_t cur_ptr) {
     *(uint32_t*)(cur_ptr + 8) = rem / 100u;
     *(uint32_t*)(cur_ptr + 12) = (rem % 100u) * 10000000u;
     return 0;
+}
+
+/* ---- signalfd ------------------------------------------------------------
+ * A signalfd instance carries a 32-bit signal mask (MuOS supports signals
+ * 1..31).  Only signals the reader has blocked stay pending long enough to
+ * be consumed here; delivered ones never reach the fd, matching the Linux
+ * "block the signals first" contract.  Readiness is evaluated against the
+ * instance owner's pending mask, so poll/epoll snapshots work too. */
+
+#define SIGNALFD_MAX_INST 8
+#define SFD_NONBLOCK      0x800u   /* == O_NONBLOCK on i386 */
+
+typedef struct {
+    bool_t   used;
+    uint32_t owner;
+    uint32_t mask;
+} signalfd_inst_t;
+
+static signalfd_inst_t sigfd_inst[SIGNALFD_MAX_INST];
+
+void signalfd_release(int id) {
+    if (id >= 0 && id < SIGNALFD_MAX_INST)
+        sigfd_inst[id].used = false;
+}
+
+static int signalfd_alloc(uint32_t owner) {
+    for (int i = 0; i < SIGNALFD_MAX_INST; i++) {
+        if (sigfd_inst[i].used && proc_find(sigfd_inst[i].owner)) continue;
+        memset(&sigfd_inst[i], 0, sizeof(sigfd_inst[i]));
+        sigfd_inst[i].used = true;
+        sigfd_inst[i].owner = owner;
+        return i;
+    }
+    return -1;
+}
+
+bool_t signalfd_readable(int id) {
+    if (id < 0 || id >= SIGNALFD_MAX_INST || !sigfd_inst[id].used)
+        return false;
+    proc_t* p = proc_find(sigfd_inst[id].owner);
+    if (!p) return false;
+    /* signalfd consumes signals the reader has blocked; unblocked ones
+     * are delivered normally (which clears the pending bit) instead. */
+    return (p->sig_pending & sigfd_inst[id].mask) ? true : false;
+}
+
+/* Consume the lowest pending signal matching the instance mask from the
+ * owning process's pending set.  Used both by the direct read path and by
+ * proc.c when completing a blocked signalfd read. */
+bool_t signalfd_consume(uint32_t owner_pid, int id, uint32_t* signo) {
+    if (id < 0 || id >= SIGNALFD_MAX_INST || !sigfd_inst[id].used)
+        return false;
+    proc_t* p = proc_find(owner_pid);
+    if (!p) return false;
+    uint32_t hit = p->sig_pending & sigfd_inst[id].mask;
+    if (!hit) return false;
+    uint32_t b = 1;
+    for (; b < SIG_NUM_MAX; b++)
+        if (hit & (1u << b)) break;
+    p->sig_pending &= ~(1u << b);
+    if (signo) *signo = b;
+    return true;
+}
+
+/* Consume the lowest-numbered matching pending signal; 0 if none. */
+static uint32_t signalfd_take(int id) {
+    if (id < 0 || id >= SIGNALFD_MAX_INST || !sigfd_inst[id].used) return 0;
+    uint32_t signo = 0;
+    if (!signalfd_consume(sigfd_inst[id].owner, id, &signo)) return 0;
+    return signo;
+}
+
+static int do_signalfd(int fd, uint32_t mask_ptr, uint32_t setsize,
+                       uint32_t flags) {
+    if (setsize != 4 && setsize != 8) return err(ERR_EINVAL);
+    if (flags & ~(uint32_t)(SFD_NONBLOCK | EPOLL_CLOEXEC))
+        return err(ERR_EINVAL);
+    uint32_t mask = 0;
+    if (mask_ptr) {
+        if (!user_ptr_ok(mask_ptr, 4)) return err(ERR_EFAULT);
+        memcpy(&mask, (const void*)mask_ptr, 4);
+    }
+    mask &= ~((1u << 9) | (1u << 19));    /* SIGKILL/SIGSTOP cannot be read */
+    if (fd >= 0) {                        /* existing signalfd: rebind mask */
+        int id = user_fd_signalfd(fd);
+        if (id < 0) return err(ERR_EINVAL);
+        sigfd_inst[id].mask = mask;
+        return fd;
+    }
+    proc_t* cur = proc_current();
+    if (!cur) return err(ERR_EPERM);
+    int id = signalfd_alloc(cur->pid);
+    if (id < 0) return err(ERR_ENOMEM);
+    int nfd = user_fd_alloc_signalfd(id);
+    if (nfd < 0) {
+        signalfd_release(id);
+        return err(ERR_EMFILE);
+    }
+    sigfd_inst[id].mask = mask;
+    if (flags & SFD_NONBLOCK) user_fd_set_flags(nfd, O_NONBLOCK);
+    if (flags & EPOLL_CLOEXEC) user_fd_set_fdflags(nfd, USER_FD_CLOEXEC);
+    return nfd;
 }
 
 /* There is no scheduler to put the process to sleep, so nanosleep parks the
@@ -5372,6 +5509,13 @@ void syscall_handler(registers_t* regs) {
             break;
         case SYS_timerfd_gettime:
             ret = do_timerfd_gettime((int)regs->ebx, regs->ecx);
+            break;
+        case SYS_signalfd:
+            ret = do_signalfd((int)regs->ebx, regs->ecx, regs->edx, 0);
+            break;
+        case SYS_signalfd4:
+            ret = do_signalfd((int)regs->ebx, regs->ecx, regs->edx,
+                              regs->esi);
             break;
         case SYS_poll:
             ret = do_poll(regs, regs->ebx, regs->ecx, regs->edx);

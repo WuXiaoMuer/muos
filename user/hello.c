@@ -129,6 +129,9 @@ static unsigned char unix_drainbuf[4096];
 static unsigned char unix_small[512];
 static unsigned char vfs_big[524288];       /* 512KB mounted-volume write test */
 
+/* Parent pid handed to the sigfd child via the forked address space. */
+static int sigfd_parent_pid;
+
 static void unix_drainer(void* arg) {
     unsigned ts[2] = { 0, 20000000 };       /* 20ms */
     muos_nanosleep(ts, 0);
@@ -1782,6 +1785,95 @@ int main(int argc, char** argv) {
         ok = ok && e2 >= 3 && t2 >= 3;
         muos_close(e2); muos_close(t2);
         muos_puts(ok ? "EVFD-OK\n" : "EVFD-BAD\n");
+        return 0;
+    }
+
+    if (argc > 1 && arg_is(argv[1], "sigfd")) {
+        /* signalfd: blocked signals are consumed as 128-byte siginfo
+         * records.  SIGUSR1 = 10 on Linux i386.  Every syscall runs
+         * unconditionally; ok only accumulates the results. */
+        int ok = 1;
+        unsigned char si[128];
+        unsigned mask = 1u << 10;              /* SIGUSR1 */
+        unsigned oldm = 0;
+
+        int br = muos_sigprocmask(0 /* SIG_BLOCK */, &mask, &oldm);
+        int sfd = muos_signalfd(-1, &mask, 8, MUOS_SFD_NONBLOCK);
+        muos_puts("sigfd: block="); muos_putdec(br);
+        muos_puts(" old="); muos_puthex(oldm);
+        muos_puts(" sfd="); muos_putdec(sfd); muos_puts("\n");
+
+        /* Nothing pending yet: poll reports no readiness, read EAGAIN. */
+        muos_pollfd_t pe;
+        pe.fd = sfd; pe.events = MUOS_POLLIN; pe.revents = 0;
+        int prc0 = muos_poll(&pe, 1, 0);
+        si[0] = 0;
+        int er0 = muos_read(sfd, si, sizeof(si));
+        muos_puts("sigfd: poll0="); muos_putdec(prc0);
+        muos_puts(" empty="); muos_putdec(er0); muos_puts("\n");
+
+        /* Self-send while blocked: poll wakes, read returns the siginfo. */
+        int kr = muos_kill(muos_getpid(), 10);
+        pe.revents = 0;
+        int prc1 = muos_poll(&pe, 1, 1000);
+        int rr = muos_read(sfd, si, sizeof(si));
+        int signo = (int)*(unsigned*)si;       /* ssi_signo at offset 0 */
+        muos_puts("sigfd: kill="); muos_putdec(kr);
+        muos_puts(" poll="); muos_putdec(prc1);
+        muos_puts(" read="); muos_putdec(rr);
+        muos_puts(" signo="); muos_putdec(signo); muos_puts("\n");
+        ok = ok && prc0 == 0 && er0 == -11 && kr == 0 && prc1 == 1 &&
+             (pe.revents & MUOS_POLLIN) && rr == 128 && signo == 10;
+
+        /* epoll: a blocked self-send wakes one wait, then is drained. */
+        int ep = muos_epoll_create1(0);
+        muos_epoll_event_t ev, out[1];
+        ev.events = MUOS_EPOLLIN; ev.data = 0x515;
+        int c1 = muos_epoll_ctl(ep, MUOS_EPOLL_CTL_ADD, sfd, &ev);
+        muos_kill(muos_getpid(), 10);
+        int n = muos_epoll_wait(ep, out, 1, 1000);
+        int drain = muos_read(sfd, si, sizeof(si));
+        muos_puts("sigfd: epoll="); muos_putdec(n);
+        muos_puts(" drain="); muos_putdec(drain);
+        muos_puts(" data="); muos_puthex((unsigned)out[0].data);
+        muos_puts("\n");
+        ok = ok && ep >= 3 && c1 == 0 && n == 1 && out[0].data == 0x515 &&
+             drain == 128;
+
+        /* Cross-process: the child's kill wakes the parent's blocking
+         * read.  Parent pid goes through a static set before fork. */
+        int bfd = muos_signalfd(-1, &mask, 8, 0);   /* blocking */
+        sigfd_parent_pid = muos_getpid();
+        int pid = muos_fork();
+        if (pid == 0) {
+            unsigned ts[2] = { 0, 30000000u }; /* 30ms */
+            muos_nanosleep(ts, 0);
+            muos_kill(sigfd_parent_pid, 10);
+            muos_exit(0);
+        }
+        si[0] = 0;
+        int br2 = muos_read(bfd, si, sizeof(si));
+        int signo2 = (int)*(unsigned*)si;
+        int status = 0;
+        int w = muos_waitpid(pid, &status, 0);
+        muos_puts("sigfd: child="); muos_putdec(br2);
+        muos_puts(" signo="); muos_putdec(signo2);
+        muos_puts(" wait="); muos_putdec(w); muos_puts("\n");
+        ok = ok && br2 == 128 && signo2 == 10 && w == pid;
+
+        /* Drain everything before restoring the mask, otherwise the
+         * pending blocked signal would terminate the process. */
+        si[0] = 0;
+        while (muos_read(sfd, si, sizeof(si)) == 128) {}
+        unsigned zero = 0;
+        muos_sigprocmask(2 /* SIG_SETMASK */, &zero, 0);
+        muos_close(bfd); muos_close(sfd); muos_close(ep);
+
+        /* Instances recycle once their descriptor is closed. */
+        int s2 = muos_signalfd(-1, &mask, 8, 0);
+        ok = ok && s2 >= 3;
+        muos_close(s2);
+        muos_puts(ok ? "SIGFD-OK\n" : "SIGFD-BAD\n");
         return 0;
     }
 

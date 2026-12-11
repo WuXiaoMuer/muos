@@ -193,7 +193,8 @@
 - [ ] **dlopen/IFUNC**:`ld.so` 对共享对象的完整路径,用 tcc `-shared` 产 `.so` 做插件测试。
 - [ ] **进程会话/终端**:tty/termios/控制终端、进程组与会话、作业控制(shell `&`/`fg`/`bg`)。
 - [x] **epoll 子集**:`epoll_create1/create`、`epoll_ctl(ADD/DEL/MOD)`、`epoll_wait/epoll_pwait`(level-triggered,支持超时与 EPOLLHUP/ERR,epoll fd 纳入用户 fd 表,关闭时释放实例);`run epoll` + `tools/test_epoll.py` 校验。**未做**:EPOLLET/EPOLLONESHOT。
-- [x] **eventfd/timerfd**:`eventfd/eventfd2`(64 位计数、`EFD_SEMAPHORE`、非阻塞语义)与 `timerfd_create/settime/gettime`(一次性/周期、相对与 `TFD_TIMER_ABSTIME`),两种 fd 均接入 poll/epoll 就绪判定并在关闭时释放实例;`run evfd` + `tools/test_evfd.py` 校验。**未做**:inotify、signalfd、`sendmsg/recvmsg`。
+- [x] **eventfd/timerfd**:`eventfd/eventfd2`(64 位计数、`EFD_SEMAPHORE`、非阻塞语义)与 `timerfd_create/settime/gettime`(一次性/周期、相对与 `TFD_TIMER_ABSTIME`),两种 fd 均接入 poll/epoll 就绪判定并在关闭时释放实例;`run evfd` + `tools/test_evfd.py` 校验。
+- [x] **signalfd**:`signalfd/signalfd4`(掩码含 SIGKILL/SIGSTOP 剥离、重复调用改绑掩码、`SFD_NONBLOCK/SFD_CLOEXEC`),读返回 128 字节 siginfo(仅填 `ssi_signo`);就绪 = owner 进程的 pending & 掩码,阻塞读走 `PROC_WAIT_READ` 真阻塞,匹配信号由 `proc_signal_send` 直接完成读(eax=128),不匹配信号仍按 EINTR 唤醒;`run sigfd` + `tools/test_sigfd.py` 校验。**未做**:inotify、`sendmsg/recvmsg`。
 - [ ] **更多文件系统**:ext4(只读起步)、ISO9660、procfs 可写项。
 - 验收:Debian coreutils 全量 + 多线程程序 + dlopen 插件 + `wget` 走 DNS。
 

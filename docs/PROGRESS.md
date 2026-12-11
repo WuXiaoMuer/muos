@@ -19,10 +19,10 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 |---|---|---|
 | 源码行数 | **28,833 行** | `src/** + include/** + user/** + efi/**` 的 `.c/.h/.s`,共 **106** 个文件 |
 | 内核 C 源 | **43 个 `.c`** | `src/*.c` |
-| 系统调用 | **178 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
+| 系统调用 | **180 个 `SYS_*`** | `src/syscall.c` 中的常量与分发分支 |
 | Shell 命令 | **41 条** | `src/shell.c` 命令表 |
 | 内核自检 | **90 项** | 启动时 `tests_run()`,90 passed / 0 failed |
-| 自动化测试脚本 | **23 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/epoll/evfd/fs\_read/glibc/ioapic/mpkg/realso/repo/sdk/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
+| 自动化测试脚本 | **24 套** | `tools/test_*.py`(apps/ata/audio/busybox/e1000/epoll/evfd/fs\_read/glibc/ioapic/mpkg/realso/repo/sdk/sigfd/smp/sse/tcc/tcc\_ext/uefi/usb/virtio/wasm/wm),另加 `verify_release.py` |
 | 工具链/包管理 | SDK + MPK1 v2 + `mpkg` + **仓库索引/依赖/校验** + 真实 glibc 应用集 + WASM MVP(**控制流/浮点/间接调用**) + **设备内 tcc**(含 SDK 头文件/多文件、ext2 外部卷执行) | `test_sdk`/`test_mpkg`/`test_repo`/`test_apps`/`test_wasm`/`test_tcc`/`test_tcc_ext` |
 | 启动路径 | **3 条** | QEMU `-kernel`(Multiboot1)、自研 El Torito ISO + VBE、UEFI IA32 `BOOTIA32.EFI`(edk2/OVMF) |
 
@@ -37,7 +37,7 @@ MuOS 现在能让 **Debian 12 i386 的真实 `ld-linux.so.2` + `libc.so.6`** 在
 | 引导 | Multiboot1、El Torito + VBE 线性帧缓冲、**UEFI IA32**(GOP/RSDP/内存图 → Multiboot info → 跳 0x100000) | `verify_release.py`、`test_uefi.py` |
 | 内存 | higher-half 内核、全 RAM 恒等映射、**物理 RAM 上限 3GB**(-m 2G/3G 实测)、物理位图分配器、内核堆(1MB→16MB)、每进程页目录、按需缺页、页级 COW、交换区 | 90 项自检含 >4MB 帧、堆、交换压力;`-m 2G/3G` 启动 + 自检 |
 | 进程/调度 | 8 槽进程/线程、100Hz PIC 抢占、fork/vfork/clone(含 CLONE_VM/FILES/SIGHAND/THREAD/SETTLS)、阻塞 poll/read/accept/wait、信号投递与 sigreturn trampoline | 内嵌测试 + busybox 管道/shell |
-| ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、178 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
+| ABI | Linux i386 `int 0x80` 约定(ebx/ecx/edx/esi/edi/ebp)、180 个 syscall、`*at` 族 dirfd、32 位 uid/gid 变体 | 真实 musl/glibc 二进制驱动 |
 | ELF/动态链接 | ET_EXEC/ET_DYN(PIE)、PT\_INTERP、SysV + GNU hash、`R_386_RELATIVE/32/PC32/GLOB_DAT/JMP_SLOT/COPY/IRELATIVE`、静态 TLS 变体 II、`.gnu.version` | `run pie/dyn/tls`、`test_realso.py`、`test_glibc.py` |
 | 文件系统 | **MuFS v3**(4KB 块分配/块位图/8 直接块+单间接块/元数据日志,64 文件、32 目录、单文件 3MB)、FAT32 读写、ext2 读写、`/dev` `/proc` `/etc` `/bin` 虚拟层 | `test_ata.py`(小文件 + 1MB 文件 + 40 文件跨重启)、`test_fs_read.py` |
 | 网络 | RTL8139 / E1000 / virtio-net 三驱动 + IRQ 模式、ARP/IPv4/ICMP/UDP/DHCP、TCP(SACK/TS/WS/快速重传/CUBIC/persist)、socket ABI、AF\_UNIX socketpair | `test_e1000.py`、`test_virtio.py`、`run net/tcp` |
@@ -225,6 +225,14 @@ RESULT: PASS
 - 两种 fd 作为 `USER_FD_EVENTFD/USER_FD_TIMERFD` 进入用户 fd 表(`ext_vol` 存实例 id),关闭时释放实例;就绪判定同时接入 `fd_read_ready/fd_write_ready`(poll/epoll)与阻塞 poll 快照路径;阻塞读用 PIT 轮询,遇信号返回 EINTR。
 - `run evfd` + `tools/test_evfd.py` 4 项 PASS(计数/信号量、poll/epoll 就绪、一次性与周期定时、EAGAIN 与实例回收);回归 test_epoll、test_fs_read、`build.ps1 -Iso` + verify_release 全 PASS(test_apps 因 `build/glibc` 物料缺失未能运行,与本次改动无关)。
 - 未做:inotify、signalfd、sendmsg/recvmsg;`dup` 出的 eventfd/timerfd 副本共享实例,关闭任一副本即释放。
+
+### 4N. P7-4 扩展:signalfd(同日)
+
+- `signalfd(321)/signalfd4(327)`:实例表(8 个)与 eventfd/timerfd 同构,fd 以 `USER_FD_SIGNALFD` 进入用户 fd 表,关闭时释放;掩码 32 位(SIGKILL/SIGSTOP 剥离),fd >= 0 时改绑;支持 `SFD_NONBLOCK/SFD_CLOEXEC`。
+- 语义:就绪 = owner 进程 `sig_pending & 掩码`(signalfd 消费被阻塞的信号),`read` 返回 128 字节 siginfo(仅 `ssi_signo`),每次消费编号最小的匹配信号。
+- **阻塞读改为 `PROC_WAIT_READ` 真阻塞**:内核态 `sleep_ticks` 自旋期间调度器不抢占(`proc_sched_tick` 只在 ring3 边界切换),等待其他进程投递会死锁;`proc_signal_send` 新增 signalfd 直通路径——目标阻塞在该 fd 上且信号匹配掩码时,由 `proc_read_signalfd` 直接写 siginfo 并以 eax=128 完成读,掩码不匹配仍走通用 -EINTR,同时 `proc_wake_pollers` 重估快照 poll。
+- `run sigfd` + `tools/test_sigfd.py` 4 项 PASS(空读 EAGAIN、自投递 poll/epoll 唤醒、128 字节读取、子进程 kill 唤醒父进程阻塞读、实例回收);回归 test_evfd、test_epoll、`run blkpoll/poll/sig/pipe`(busybox 模式)、test_fs_read、`build.ps1 -Iso` + verify_release 全 PASS。
+- 未做:inotify、sendmsg/recvmsg;eventfd/timerfd 的阻塞读仍是 PIT 自旋(等其他进程写会饿死对方,快照 poll 可用),后续与 epoll_wait 一起改真阻塞。
 
 ---
 

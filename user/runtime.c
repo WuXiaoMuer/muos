@@ -199,6 +199,10 @@ int muos_timerfd_gettime(int fd, void* cur_val) {
     return syscall2(326, fd, (int)cur_val);
 }
 
+int muos_signalfd(int fd, const void* mask, unsigned size, int flags) {
+    return syscall4(327, fd, (int)mask, (int)size, flags);
+}
+
 int muos_clock_nanosleep(int clockid, int flags, void* req, void* rem) {
     return syscall4(267, clockid, flags, (int)req, (int)rem);
 }
