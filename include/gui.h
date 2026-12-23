@@ -2,7 +2,7 @@
 #define MUOS_GUI_H
 #include "types.h"
 
-/* Pixel-level desktop (VBE only). ESC returns to the text shell. */
+/* Open the graphical desktop or its VGA fallback. */
 void gui_run(void);
 
 #endif

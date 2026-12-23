@@ -5,6 +5,7 @@ Boot 2 (`run fsread`, `run ataread`) must still find both.
 """
 import os
 import sys
+from make_mufs import write_volume
 from qmp_shell import Shell, qemu_path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,9 +36,8 @@ def main():
     os.makedirs(BUILD, exist_ok=True)
     # MuFS v3 uses the first 4MB; swap takes the second half of the rest.
     # Recreate the image so the two boots exercise a clean format.
-    want = 16 * 1024 * 1024
     with open(DISK, "wb") as f:
-        f.truncate(want)
+        write_volume(f)
 
     t1 = boot(["run fsata", "run fsbig", "run ata", "swap", "swaptest",
                "swapstress"], 4466, "boot1")

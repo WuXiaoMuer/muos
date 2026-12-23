@@ -87,6 +87,17 @@ class Shell:
         self.qmp = sock.makefile("rw", encoding="utf-8", newline="\n")
         json.loads(self.qmp.readline())
         self._cmd({"execute": "qmp_capabilities"})
+        if ready == "[shell] ready":
+            end = time.time() + timeout
+            while time.time() < end:
+                log = self.text()
+                if ready in log:
+                    return self
+                if "[desktop] ready" in log:
+                    self.key("esc")
+                    break
+                time.sleep(0.1)
+            timeout = max(0, end - time.time())
         if not self.wait_for(ready, timeout):
             raise RuntimeError("shell did not start:\n" + self.text()[-3000:])
         return self
@@ -98,6 +109,15 @@ class Shell:
             return json.loads(self.qmp.readline())
         except Exception:
             return {}
+
+    def key(self, name):
+        self._cmd({"execute": "send-key", "arguments": {
+            "keys": [{"type": "qcode", "data": name}]}})
+
+    def selftest(self):
+        self.type("test\n")
+        if not self.wait_for("--- Results:", timeout=30):
+            raise RuntimeError("Self-tests did not finish")
 
     def type(self, text, delay=0.05):
         for ch in text:

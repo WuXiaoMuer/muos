@@ -10,6 +10,7 @@ typedef struct {
 /* Configures the 8042 auxiliary port and enables PS/2 mouse reporting.
  * IRQ routing lives in keyboard.c (shared 8042 drain). */
 bool_t mouse_init(void);
+bool_t mouse_present(void);
 
 mouse_state_t mouse_get_state(void);
 /* Raw 640x400 virtual-pixel position (used by the graphical UI). */

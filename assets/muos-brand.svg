@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="220" viewBox="0 0 1200 220" role="img" aria-labelledby="title desc">
+  <title id="title">MuOS</title>
+  <desc id="desc">MuOS desktop system for i386. A low sun over a mountain lake.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#10293d"/>
+      <stop offset=".56" stop-color="#50869b"/>
+      <stop offset=".76" stop-color="#f6ad8f"/>
+      <stop offset="1" stop-color="#ffe2a8"/>
+    </linearGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#091c2a"/>
+      <stop offset=".33" stop-color="#0b2335"/>
+      <stop offset=".74" stop-color="#0b2335" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1200v220H0z"/>
+  <circle cx="954" cy="100" r="45" fill="#fff1bd"/>
+  <path stroke="#ffdaa1" stroke-width="3" d="M798 99h100m-44 6h72m55-38h108m-95 6h30m7 0h20m-148 48h128"/>
+  <path fill="#59728a" d="M200 220V83l228 35 92-12 70 19 85-50 45 25 30-16 92 50 25-16 94 40 95-61 22 10 60-50 62 44v129Z"/>
+  <path fill="#ffdfb6" d="m612 112 63-37-18 24-1-8-22 18 3-8zm463-2 63-63-39 62 5-21-24 23 11-20z"/>
+  <path fill="#274963" d="M300 220V79l177 65 40-30 147 40 75-28 54 14 16-7 104 39 79-25 18 4 134-74 56 19v124Z"/>
+  <path fill="#112e45" d="M1200 220H0V87l310 35 215 23 102-18 204 54 159 5 109-43 101-29z"/>
+  <path fill="#46758b" d="M522 186h678v34H522z"/>
+  <path fill="#ffce9a" d="M863 186h189l-88 3 45 2-129 2 99-4zm34 10h78l-30 3h-59zm28 8h47l-27 3h-55zm-22 8h45l-13 2h-36z"/>
+  <path fill="#0a1c2b" d="M1200 145v75h-190l53-22 59-9 21-23zm-697-25 227 53 97 29 55 18H494z"/>
+  <path fill="url(#shade)" d="M0 0h1200v220H0z"/>
+  <path d="M54 149 85 66l31 47 31-47 31 83h-23l-14-39-25 38-25-38-14 39z" fill="#72daca"/>
+  <text x="210" y="133" font-family="DejaVu Sans,Segoe UI,sans-serif" font-size="78" letter-spacing="-3" font-weight="bold" fill="#eff6f9">MuOS</text>
+  <path stroke="#578195" d="M476 73v72"/>
+  <g font-family="DejaVu Sans Mono,monospace" font-size="18" letter-spacing="2">
+    <text x="508" y="101" fill="#eff6f9">i386  /  BIOS</text>
+    <text x="508" y="132" fill="#8de2d7">ISO + VM</text>
+  </g>
+</svg>

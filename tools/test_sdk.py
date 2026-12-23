@@ -33,6 +33,7 @@ def main():
     sh = Shell(args, LOG, 4485)
     try:
         sh.start()
+        sh.selftest()
         sh.run("mods")
         sh.run("execmod 0 SDK-ARG")
     finally:

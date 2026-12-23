@@ -44,7 +44,7 @@
 
 typedef struct __attribute__((aligned(16))) {
     uint32_t link;
-    uint32_t status;
+    volatile uint32_t status;
     uint32_t token;
     uint32_t buffer;
     uint32_t sw[4];
@@ -121,7 +121,8 @@ static int ctrl_xfer(uint8_t dev, uint8_t maxp, const uint8_t setup[8],
         n++;
     }
 
-    td_pool[n].token = (uint32_t)(in ? PID_OUT : PID_IN) |
+    if (off != len) return -1;
+    td_pool[n].token = (0x7ffu << 21) | (uint32_t)(in ? PID_OUT : PID_IN) |
                        ((uint32_t)dev << 8) | (1u << 19);
     td_pool[n].buffer = 0;
     td_pool[n].status = TD_ACTIVE | TD_IOC | (dev_ls ? TD_LS : 0);
@@ -137,8 +138,8 @@ static int ctrl_xfer(uint8_t dev, uint8_t maxp, const uint8_t setup[8],
 
     int done = 0;
     for (int t = 0; t < 300; t++) {
-        if (!(td_pool[0].status & TD_ACTIVE) ||
-            !(td_pool[n - 1].status & TD_ACTIVE)) { done = 1; break; }
+        __asm__ volatile ("" ::: "memory");
+        if (!(td_pool[n-1].status & TD_ACTIVE)) { done = 1; break; }
         delay_ms(1);
     }
     ctrl_qh.element = QH_TERM;
@@ -155,7 +156,7 @@ static int ctrl_xfer(uint8_t dev, uint8_t maxp, const uint8_t setup[8],
     int got = 0;
     for (int i = 1; i < n - 1; i++) {
         /* QEMU/UHCI store the actual length field as (bytes - 1). */
-        got += (int)(td_pool[i].status & 0x7FF) + 1;
+        got += (int)(((td_pool[i].status & 0x7FF) + 1) & 0x7FF);
         if (td_pool[i].status & TD_ERR) return -3;
     }
     return got;
@@ -220,14 +221,24 @@ static void hid_key(uint8_t usage, uint8_t mods, char* out, int* n) {
     char c = 0;
     if (usage >= 0x04 && usage <= 0x1D) {
         c = (char)('a' + (usage - 0x04));
-        if (shift) c = (char)(c - 'a' + 'A');
+        if (mods & 0x11) c = (char)(usage - 3); /* either Ctrl */
+        else if (shift) c = (char)(c - 'a' + 'A');
+    } else if (usage >= 0x3A && usage <= 0x45) {
+        c = (char)(KEY_F1 + usage - 0x3A);
+    } else if (usage >= 0x4A && usage <= 0x52) {
+        static const uint8_t nav[] = {
+            KEY_HOME, KEY_PAGEUP, KEY_DELETE, KEY_END, KEY_PAGEDOWN,
+            KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP
+        };
+        c = (char)nav[usage - 0x4A];
     } else if (usage >= 0x1E && usage <= 0x27) {
         static const char plain[] = "1234567890";
         static const char sym[]   = "!@#$%^&*()";
         c = shift ? sym[usage - 0x1E] : plain[usage - 0x1E];
     } else {
         switch (usage) {
-        case 0x28: c = '\n'; break;
+        case 0x29: c = KEY_ESC; break;
+        case 0x58: case 0x28: c = '\n'; break;
         case 0x2A: c = '\b'; break;
         case 0x2B: c = '\t'; break;
         case 0x2C: c = ' '; break;
@@ -283,21 +294,24 @@ static void usb_arm_interrupt(void) {
 
 static void parse_config(const uint8_t* cfg, int len) {
     int off = 0;
+    bool_t boot_keyboard = false;
     while (off + 2 <= len) {
         uint8_t dlen = cfg[off];
         uint8_t dtype = cfg[off + 1];
         if (dlen < 2 || off + dlen > len) break;
         if (dtype == 4 && dlen >= 9) {
-            kbd_iface = cfg[off + 2];
+            boot_keyboard = cfg[off+5] == 3 && cfg[off+6] == 1 && cfg[off+7] == 1;
+            if (boot_keyboard) kbd_iface = cfg[off+2];
         } else if (dtype == 5 && dlen >= 7) {
             uint8_t addr = cfg[off + 2];
             uint8_t attr = cfg[off + 3];
             uint16_t mps = (uint16_t)(cfg[off + 4] | (cfg[off + 5] << 8));
-            if ((attr & 3) == 3 && (addr & 0x80)) {
+            if (boot_keyboard && (attr & 3) == 3 && (addr & 0x80) && (addr & 15) && mps >= 8 && mps <= 64) {
                 kbd_ep = (uint8_t)(addr & 0x0F);
                 kbd_maxp = (uint8_t)(mps & 0x7FF);
                 if (kbd_maxp > 8) kbd_maxp = 8;
                 kbd_present = true;
+                return;
             }
         }
         off += dlen;
@@ -340,7 +354,7 @@ static bool_t enumerate_port(uint16_t port) {
     int n = usb_get_descriptor(dev_addr, 8, 1, 0, desc, 18);
     { char b[12]; serial_write("[usb] device descriptor ");
       u32_to_dec(b, (uint32_t)n); serial_write(b); serial_write(" bytes\n"); }
-    if (n < 8) return false;
+    if (n < 18 || desc[1] != 1) return false;
     uint8_t maxp = desc[7] ? desc[7] : 8;
 
     uint16_t vid = (uint16_t)(desc[8] | (desc[9] << 8));
@@ -357,9 +371,9 @@ static bool_t enumerate_port(uint16_t port) {
     int total = dma[2] | (dma[3] << 8);
     if (total < 9 || total > (int)sizeof(dma)) return false;
     memset(dma, 0, sizeof(dma));
-    if (usb_get_descriptor(dev_addr, maxp, 2, 0, dma, total) < 9) return false;
+    if (usb_get_descriptor(dev_addr, maxp, 2, 0, dma, total) != total) return false;
+    if (usb_set_config(dev_addr, maxp, dma[5]) < 0) return false;
     parse_config(dma, total);
-    if (usb_set_config(dev_addr, maxp, 1) < 0) return false;
     delay_ms(10);
 
     if (kbd_present) {
@@ -429,7 +443,7 @@ void usb_tick(void) {
     if (!usb_ok || !kbd_present) return;
     uint32_t st = int_td.status;
     if (st & TD_ACTIVE) return;
-    int len = (int)(st & 0x7FF);
+    int len = (int)(((st & 0x7FF) + 1) & 0x7FF);
     if (!(st & TD_ERR) && len >= 3 && len <= (int)kbd_maxp)
         usb_handle_report(int_buf, len);
     int_toggle ^= 1;

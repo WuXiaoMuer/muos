@@ -90,7 +90,7 @@ static void test_fs(void) {
     int len = 0; while (data[len]) len++;
     int w = fs_write(fd, data, len);
     CHECK(w == len, "fs_write returns written length");
-    CHECK((int)fs_size(fs_open("__test_a")) == len, "fs_size matches written length");
+    CHECK((int)fs_fd_size(fs_open("__test_a")) == len, "fs_size matches written length");
 
     char buf[64] = {0};
     int r = fs_read(fd, buf, sizeof(buf) - 1);
@@ -371,6 +371,7 @@ static void test_pipe(void) {
     CHECK(pipe_read(id, out, 5) == 5 && out[0] == 'a' && out[4] == 'e',
           "pipe_read returns FIFO bytes");
     CHECK(pipe_fill(id) == 0, "pipe_fill drops after read");
+    pipe_release(id);
 }
 
 /* ---------- Embedded Ring3 image ---------- */
@@ -401,6 +402,17 @@ static void test_user_image(void) {
 }
 
 int tests_run(void) {
+    /* The optional suite must never delete an existing user's file. */
+    static const char* const reserved[] = {
+        "__test_a", "__test_off", "__test_rn", "__test_rn_b",
+        "__test_rn2", "__test_time", "__d", NULL
+    };
+    for (int i = 0; reserved[i]; ++i) {
+        if (fs_is_file(reserved[i]) || fs_is_dir(reserved[i])) {
+            vga_print("Self-test scratch path in use.\n");
+            return 1;
+        }
+    }
     passed = 0; failed = 0;
 
     vga_setcolor(vga_entry_color(VGA_YELLOW, VGA_BLACK));

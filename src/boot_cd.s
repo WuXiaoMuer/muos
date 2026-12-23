@@ -16,6 +16,7 @@ start:
 
 real_start:
     cli
+    cld
     xor ax, ax
     mov ds, ax
     mov es, ax
@@ -32,22 +33,64 @@ real_start:
     or al, 2
     out 0x92, al
 
-    ; ── VBE: ask the BIOS for a linear framebuffer graphics mode ──
-    ; Descriptor goes to 0x6F00, VBE info block to 0x7000, mode info to
-    ; 0x7200. Nothing here is used by the kernel image at 0x100000.
+    ; Offer resolution selection while BIOS video services are available.
+    ; Default to 800x600 after about two seconds, or Enter to skip.
+    mov dword [0x6F00], 0
+    sti
+    mov ax, 3
+    int 0x10
+    mov si, mode_menu
+.print:
+    lodsb
+    test al, al
+    jz .timer
+    mov ah, 0x0E
+    mov bx, 7
+    int 0x10
+    jmp .print
+.timer:
+    mov bp, [0x046C]
+.wait:
+    mov ah, 1
+    int 0x16
+    jnz .key
+    mov ax, [0x046C]
+    sub ax, bp
+    cmp ax, 36
+    jae .default
+    hlt
+    jmp .wait
+.key:
+    xor ah, ah
+    int 0x16
+    cmp al, '4'
+    je vbe_done
+    cmp al, '2'
+    je .large
+    cmp al, '3'
+    je .small
+.default:
+    mov si, vbe_modes
+    jmp .probe
+.large:
+    mov si, vbe_large
+    jmp .probe
+.small:
+    mov si, vbe_small
+.probe:
     xor ax, ax
     mov es, ax
     mov di, 0x7000
+    mov dword [di], 'VBE2'
     mov ax, 0x4F00
-    mov cx, 0x5642            ; 'VB'
-    mov dx, 0x4532            ; 'E2' -> VBE 2.0 info
+    push si
     int 0x10
+    pop si
     cmp ax, 0x004F
     jne vbe_done
-    cmp dword [0x7000], 0x41534556   ; 'VESA'
+    cmp dword [0x7000], 'VESA'
     jne vbe_done
 
-    mov si, vbe_modes
 vbe_try:
     mov cx, [si]
     cmp cx, 0xFFFF
@@ -56,23 +99,64 @@ vbe_try:
 
     mov ax, 0x4F01            ; get mode information
     mov di, 0x7200
+    push si
+    push cx
     int 0x10
+    pop cx
+    pop si
     cmp ax, 0x004F
     jne vbe_try
 
-    mov ax, [0x7200]          ; mode attributes
-    test ax, 0x0080           ; linear framebuffer supported
-    jz vbe_try
-    test ax, 0x0001           ; mode supported
-    jz vbe_try
-    mov al, [0x7200 + 0x19]   ; bits per pixel
-    cmp al, 16
+    mov ax, [0x7200]
+    and ax, 0x91              ; supported, graphics, linear
+    cmp ax, 0x91
+    jne vbe_try
+    cmp dword [0x7228], 0
+    je vbe_try
+    cmp byte [0x721B], 6      ; direct color
+    jne vbe_try
+    cmp word [0x7212], 640
     jb vbe_try
-
+    cmp word [0x7212], 1024
+    ja vbe_try
+    cmp word [0x7214], 480
+    jb vbe_try
+    cmp word [0x7214], 768
+    ja vbe_try
+    mov al, [0x7219]
+    cmp al, 16
+    je .rgb565
+    cmp al, 24
+    je .rgb888
+    cmp al, 32
+    jne vbe_try
+.rgb888:
+    cmp byte [0x7223], 8
+    jne vbe_try
+    cmp dword [0x721F], 0x08081008
+    jne vbe_try
+    jmp .blue
+.rgb565:
+    cmp byte [0x7223], 5
+    jne vbe_try
+    cmp dword [0x721F], 0x05060B05
+    jne vbe_try
+.blue:
+    cmp byte [0x7224], 0
+    jne vbe_try
+    xor ah, ah
+    shr ax, 3
+    mul word [0x7212]
+    cmp [0x7210], ax
+    jb vbe_try
     mov bx, cx
-    or bx, 0x4000             ; use linear framebuffer
+    or bx, 0x4000
     mov ax, 0x4F02
+    push si
+    push cx
     int 0x10
+    pop cx
+    pop si
     cmp ax, 0x004F
     jne vbe_try
 
@@ -185,6 +269,7 @@ e820_have:
     xor eax, eax
     mov edi, 0x560C
     mov ecx, 7                     ; boot_device .. syms[3] (28 bytes)
+    cld
     rep stosd
     mov eax, [0x5700]
     imul eax, eax, 24
@@ -192,6 +277,8 @@ e820_have:
     mov dword [0x5630], 0x5800     ; mmap_addr
     mov dword [0x5640], 0          ; mods_count (flags bit3 clear)
 
+    cli
+    cld
     ; Load GDT
     lgdt [gdtr]
 
@@ -215,7 +302,7 @@ pmode_entry:
     mov esp, 0x90000
 
     ; Copy kernel flat binary from after bootloader to 1MB
-    ; Kernel starts at 0x7E00 (right after boot sector + padding)
+    ; Kernel starts at 0x8C00 (after 4096-byte loader)
     ; Kernel size is at a known offset
     mov esi, kernel_start
     mov edi, 0x100000          ; 1MB, where the kernel expects to be loaded
@@ -247,14 +334,18 @@ gdtr:
 ; ── Data ─────────────────────────────────────────────────────
 boot_drive: db 0
 
-; Preferred VBE modes (32/24/16 bpp, 800x600 and up); 0xFFFF terminates.
-vbe_modes:
-    dw 0x114        ; 800x600x32
-    dw 0x117        ; 1024x768x32
-    dw 0x113        ; 800x600x24
-    dw 0x116        ; 1024x768x24
-    dw 0x112        ; 800x600x16
-    dw 0xFFFF
+mode_menu:
+    db 13,10,13,10,'    MuOS    /    Display',13,10,13,10
+    db '    1    800 x 600     Default',13,10
+    db '    2   1024 x 768',13,10
+    db '    3    640 x 480',13,10
+    db '    4    Text console',13,10,13,10
+    db '    Press a number or Enter. Automatic start in 2 seconds.',0
+
+; Try 24/32-bit modes first, then 16-bit RGB565. Check the actual masks.
+vbe_large: dw 0x118, 0x117
+vbe_modes: dw 0x115, 0x114, 0x112, 0x111, 0xFFFF
+vbe_small: dw 0x112, 0x111, 0x115, 0x114, 0xFFFF
 
 ; Kernel size placeholder at fixed offset 4092 (patched by Python)
 times 4092 - ($ - $$) db 0

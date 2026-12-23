@@ -40,6 +40,7 @@ def main():
     sh = Shell(args, log, 4483)
     try:
         sh.start()
+        sh.selftest()
         sh.run("mods")
         sh.run("execmod 0 echo REAL-SO-OK")
         sh.run("execmod 0 uname -a")

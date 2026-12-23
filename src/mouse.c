@@ -16,63 +16,56 @@ static volatile int8_t btn_l, btn_r, btn_m;
 static uint8_t packet[3];
 static int pidx;
 
-static void ps2_wait_write(void) {
-    for (int i = 0; i < 100000; i++)
-        if (!(inb(PS2_STATUS) & 0x02)) return;
+static bool_t detected;
+bool_t mouse_present(void) { return detected; }
+
+static bool_t ps2_write(uint16_t port, uint8_t value) {
+    for (int i = 0; i < 100000; ++i) {
+        if (!(inb(PS2_STATUS) & 2)) {
+            outb(port, value);
+            return true;
+        }
+    }
+    return false;
 }
 
-static void ps2_wait_read(void) {
-    for (int i = 0; i < 100000; i++)
-        if (inb(PS2_STATUS) & 0x01) return;
+static bool_t ps2_read(bool_t aux, uint8_t* value) {
+    for (int i = 0; i < 100000; ++i) {
+        uint8_t status = inb(PS2_STATUS);
+        if (!(status & 1)) continue;
+        uint8_t data = inb(PS2_DATA);
+        if (status & 0xC0) return false;
+        if (!!(status & 0x20) != aux) continue;
+        *value = data;
+        return true;
+    }
+    return false;
 }
 
-static uint8_t ps2_read(void) {
-    ps2_wait_read();
-    return inb(PS2_DATA);
-}
-
-static void ps2_write_cmd(uint8_t c) {
-    ps2_wait_write();
-    outb(PS2_CMD, c);
-}
-
-static void ps2_write_data(uint8_t d) {
-    ps2_wait_write();
-    outb(PS2_DATA, d);
-}
-
-/* Send a byte to the auxiliary device and consume its ACK. */
-static void mouse_cmd(uint8_t c) {
-    ps2_write_cmd(0xD4);
-    ps2_write_data(c);
-    (void)ps2_read();
+static bool_t mouse_cmd(uint8_t c) {
+    for (int retry = 0; retry < 3; ++retry) {
+        uint8_t ack;
+        if (!ps2_write(PS2_CMD, 0xD4) || !ps2_write(PS2_DATA, c) ||
+            !ps2_read(true, &ack)) return false;
+        if (ack == 0xFA) return true;
+        if (ack != 0xFE) break;
+    }
+    return false;
 }
 
 bool_t mouse_init(void) {
-    /* Start clean: drain any pending keyboard/mouse bytes. */
-    while (inb(PS2_STATUS) & 0x01) (void)inb(PS2_DATA);
+    detected = false;
+    for (int i = 0; i < 64 && (inb(PS2_STATUS) & 1); ++i) (void)inb(PS2_DATA);
     pidx = 0;
     btn_l = btn_r = btn_m = 0;
     px = 320; py = 352;
-
-    /* Enable the auxiliary (mouse) port. */
-    ps2_write_cmd(0xA8);
-
-    /* Read-modify-write the controller command byte: enable the aux
-     * interrupt (bit1) and make sure the aux clock is not disabled. */
-    ps2_write_cmd(0x20);
-    uint8_t cmd = ps2_read();
-    cmd |= 0x02;    /* IRQ12 on */
-    cmd |= 0x01;    /* keyboard IRQ stays on */
-    cmd &= (uint8_t)~0x20;
-    ps2_write_cmd(0x60);
-    ps2_write_data(cmd);
-
-    /* Mouse: defaults, then enable data reporting. */
-    mouse_cmd(0xF6);
-    mouse_cmd(0xF4);
-
-    return true;
+    uint8_t cmd;
+    if (!ps2_write(PS2_CMD, 0xA8) || !ps2_write(PS2_CMD, 0x20) ||
+        !ps2_read(false, &cmd)) return false;
+    cmd = (cmd | 3) & (uint8_t)~0x20;
+    if (!ps2_write(PS2_CMD, 0x60) || !ps2_write(PS2_DATA, cmd)) return false;
+    detected = mouse_cmd(0xF6) && mouse_cmd(0xF4);
+    return detected;
 }
 
 void mouse_handle_byte(uint8_t data) {

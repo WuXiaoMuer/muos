@@ -12,6 +12,9 @@ build/
 
 # ISO image
 *.iso
+/muos-data.img
+/muos.img
+/muos-template.img
 
 # Python cache
 __pycache__/

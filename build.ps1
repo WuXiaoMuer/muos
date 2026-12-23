@@ -276,16 +276,25 @@ if (Test-OutputFresh "$BuildDir\hello.elf" @(
 $step++
 
 Write-Host ">>> [$step] Embedding hello.elf as a kernel blob ..." -ForegroundColor Cyan
-if (Test-OutputFresh "$BuildDir\hello_elf.o" @("$BuildDir\hello.elf")) {
-    Write-Host "      hello_elf.o up to date" -ForegroundColor DarkGray
-} else {
-    Push-Location $BuildDir
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "hello.elf" "hello_elf.o"
-    $blobRc = $LASTEXITCODE
-    Pop-Location
-    if ($blobRc -ne 0) { throw "objcopy hello.elf failed" }
-    Write-Host "      OK -> build\hello_elf.o" -ForegroundColor Green
+# Keep debug symbols in build/*.elf, out of the BIOS staging area.
+# The basename defines the _binary_* symbols consumed by the kernel.
+function Add-EmbeddedElf([string]$Name, [string]$Object) {
+    $staging = Join-Path $BuildDir "embedded"
+    $source = Join-Path $BuildDir $Name
+    $target = Join-Path $BuildDir $Object
+    if (Test-OutputFresh $target @($source, $PSCommandPath)) { return }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    Push-Location $staging
+    try {
+        & $OBJCOPY --strip-debug $source $Name
+        if ($LASTEXITCODE -ne 0) { throw "Stripping $Name failed" }
+        & $OBJCOPY -I binary -O elf32-i386 -B i386 $Name $target
+        if ($LASTEXITCODE -ne 0) { throw "Embedding $Name failed" }
+    } finally {
+        Pop-Location
+    }
 }
+Add-EmbeddedElf "hello.elf" "hello_elf.o"
 $step++
 
 # ======================== Position-independent (ET_DYN) user image =======
@@ -324,16 +333,7 @@ if (Test-OutputFresh "$BuildDir\hello-pie.elf" $pieInputs) {
     if ($LASTEXITCODE -ne 0) { throw "Link hello-pie.elf failed" }
     Write-Host "      OK -> build\hello-pie.elf" -ForegroundColor Green
 }
-if (Test-OutputFresh "$BuildDir\hello_pie_elf.o" @("$BuildDir\hello-pie.elf")) {
-    Write-Host "      hello_pie_elf.o up to date" -ForegroundColor DarkGray
-} else {
-    Push-Location $BuildDir
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "hello-pie.elf" "hello_pie_elf.o"
-    $pieRc = $LASTEXITCODE
-    Pop-Location
-    if ($pieRc -ne 0) { throw "objcopy hello-pie.elf failed" }
-    Write-Host "      OK -> build\hello_pie_elf.o" -ForegroundColor Green
-}
+Add-EmbeddedElf "hello-pie.elf" "hello_pie_elf.o"
 $step++
 
 # ======================== Dynamic linking set ========================
@@ -448,28 +448,11 @@ if (-not (Test-OutputFresh "$BuildDir\tls.elf" @(
 $step++
 
 Write-Host ">>> [$step] Embedding dynamic-linking blobs ..." -ForegroundColor Cyan
-Push-Location $BuildDir
-if (-not (Test-OutputFresh "ld_mu_so.o" @("ld-mu.so"))) {
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "ld-mu.so" "ld_mu_so.o"
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "objcopy ld-mu.so failed" }
-}
-if (-not (Test-OutputFresh "libmu_so.o" @("libmu.so"))) {
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "libmu.so" "libmu_so.o"
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "objcopy libmu.so failed" }
-}
-if (-not (Test-OutputFresh "dyn_elf.o" @("dyn.elf"))) {
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "dyn.elf" "dyn_elf.o"
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "objcopy dyn.elf failed" }
-}
-if (-not (Test-OutputFresh "libtls_so.o" @("libtls.so"))) {
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "libtls.so" "libtls_so.o"
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "objcopy libtls.so failed" }
-}
-if (-not (Test-OutputFresh "tls_elf.o" @("tls.elf"))) {
-    & $OBJCOPY -I binary -O elf32-i386 -B i386 "tls.elf" "tls_elf.o"
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "objcopy tls.elf failed" }
-}
-Pop-Location
+Add-EmbeddedElf "ld-mu.so" "ld_mu_so.o"
+Add-EmbeddedElf "libmu.so" "libmu_so.o"
+Add-EmbeddedElf "dyn.elf" "dyn_elf.o"
+Add-EmbeddedElf "libtls.so" "libtls_so.o"
+Add-EmbeddedElf "tls.elf" "tls_elf.o"
 Write-Host "      OK -> dynamic blobs ready" -ForegroundColor Green
 $step++
 
@@ -539,9 +522,11 @@ if ($Iso) {
         Write-Host "[ERROR] python not found in PATH." -ForegroundColor Red
         exit 1
     }
-    if (Test-OutputFresh "$PSScriptRoot\muos.iso" @(
-            "$BuildDir\kernel.elf", "$SrcDir\boot_cd.s",
-            "$PSScriptRoot\tools\make_iso.py")) {
+    $mediaInputs = @("$BuildDir\kernel.elf", "$SrcDir\boot_cd.s", "$SrcDir\boot_disk.s",
+                     "$PSScriptRoot\tools\make_iso.py", "$PSScriptRoot\tools\make_mufs.py",
+                     "$PSScriptRoot\LICENSE", "$PSScriptRoot\assets\LICENSE_DEJAVU")
+    if ((Test-OutputFresh "$PSScriptRoot\muos.iso" $mediaInputs) -and
+        (Test-OutputFresh "$BuildDir\muos-template.img" $mediaInputs)) {
         Write-Host "      muos.iso up to date" -ForegroundColor DarkGray
     } else {
         & $python "$PSScriptRoot\tools\make_iso.py"

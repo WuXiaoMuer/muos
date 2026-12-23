@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from make_mufs import write_volume
 from qmp_shell import Shell, qemu_path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -88,7 +89,7 @@ def main():
     if os.path.exists(DISK):
         os.remove(DISK)
     with open(DISK, "wb") as f:
-        f.truncate(16 * 1024 * 1024)
+        write_volume(f)
 
     t1 = boot([
         "mods",

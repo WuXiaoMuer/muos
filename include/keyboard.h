@@ -43,6 +43,7 @@
 #define KEY_CAPSLOCK    0xA6
 
 void keyboard_init(void);
+bool_t keyboard_seen(void);
 char keyboard_getchar(void);        /* Blocking read */
 char keyboard_peek(void);           /* Non-destructive peek, 0 if empty */
 bool_t keyboard_haschar(void);        /* Check if buffer has data */

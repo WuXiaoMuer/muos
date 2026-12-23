@@ -24,9 +24,11 @@
 #include "acpi.h"
 #include "swap.h"
 #include "wm.h"
+#include "fb.h"
 #include "audio.h"
 #include "apic.h"
 #include "usb.h"
+#include "net.h"
 
 /* ── Types ────────────────────────────── */
 #define CMD_MAX   256
@@ -116,8 +118,9 @@ static const cmd_doc_t cmd_docs[] = {
     {"swaptest","","","","evict and fault a page back in",G_DISK},
     {"swapstress","","","","evict/fault 600 pages (stress)",G_DISK},
     /* graphics */
-    {"desktop","gui","","","open the text workspace",G_GFX},
-    {"pixel","","","","open the framebuffer workspace",G_GFX},
+    {"desktop","gui","","","open the system workspace",G_GFX},
+    {"textdesk","","","","open the VGA desktop",G_GFX},
+    {"pixel","","","","open the VBE system workspace",G_GFX},
     {NULL,NULL,NULL,NULL,NULL,0}
 };
 
@@ -308,7 +311,7 @@ static void cmd_help(char**a,int n){
     }
     vga_print("\n  e.g. run tls   run perm   run tcp   run fork\n");
 }
-static void cmd_test(void){ if(tests_run()) vga_print("SELF-TEST FAILED\n"); }
+static void cmd_test(void){ net_selftest(); if(tests_run()) vga_print("SELF-TEST FAILED\n"); }
 static void slog_u32(uint32_t v);
 static void cmd_disk(void){
     if(!ata_present()){ vga_print("No ATA disk on the primary bus\n"); return; }
@@ -828,7 +831,8 @@ static void execute(void){
     else if(streq(cmd,"ps"))cmd_ps();
     else if(streq(cmd,"logo"))cmd_logo();
     else if(streq(cmd,"version"))cmd_version();
-    else if(streq(cmd,"desktop")||streq(cmd,"gui"))win7_run();
+    else if(streq(cmd,"desktop")||streq(cmd,"gui"))gui_run();
+    else if(streq(cmd,"textdesk"))win7_run();
     else if(streq(cmd,"pixel"))wm_run();
     else if(streq(cmd,"reboot")){ vga_print("Reboot (ACPI)...\n"); serial_write("[shell] acpi reboot\n"); acpi_reboot(); }
     else if(streq(cmd,"poweroff"))cmd_poweroff();
@@ -869,9 +873,9 @@ static void execute(void){
 }
 
 void shell_run(void){
-    serial_write("[shell] ready\n");
     fs_init();
-    fs_persist_mount();          /* MuFS on /dev/hda; no-op without a disk */
+    if (!fat_present() && !ext2_present()) fs_persist_mount();
+    if (fs_persist_active()) swap_init();
 
     /* Seed the demo files only on a fresh namespace so that edits made on
      * a persistent MuFS survive the next boot. */
@@ -881,25 +885,25 @@ void shell_run(void){
             "Type 'help' for commands.\n"
             "Type 'desktop' for the GUI.\n";
         const char* notes =
-            "MuOS " MUOS_VERSION " - x86 Microkernel\n"
-            "Built with GCC 15 + NASM\n";
+            "MuOS notes\n"
+            "Press Ctrl+S to save your notes.\n";
         fs_create("readme.txt");
         fs_write(fs_open("readme.txt"), readme, (uint32_t)strlen(readme));
         fs_create("notes.txt");
         fs_write(fs_open("notes.txt"), notes, (uint32_t)strlen(notes));
     }
 
-    /* Seed the RAM FS with the embedded Ring3 ELF so `exec hello.elf`
-     * proves the loader also works on a filesystem image. Always refresh
-     * it so a persisted stale binary can never shadow the current one. */
+    /* Preserve an existing file on a MuFS disk. The run command always
+     * uses this kernel's embedded program. */
     uint32_t elf_size = 0;
     const void* elf = user_get_image(&elf_size);
-    int elf_slot = fs_open("hello.elf");
-    if (elf_slot < 0) elf_slot = fs_create("hello.elf");
-    if (elf_slot >= 0 && elf_size > 0) {
-        fs_write(elf_slot, (const char*)elf, elf_size);
+    if (elf_size && fs_open("hello.elf") < 0) {
+        int slot = fs_create("hello.elf");
+        if (slot >= 0) fs_write(slot, (const char*)elf, elf_size);
     }
 
     logo_show();
+    if (fb_active() && fb_mode()) wm_run();
+    serial_write("[shell] ready\n");
     for(;;){readline();execute();}
 }

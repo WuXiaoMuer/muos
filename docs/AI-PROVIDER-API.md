@@ -1,17 +1,16 @@
 # 应用层 provider 接口
 
-`sdk/include/muos_ai.h` 定义了一个带版本号的 C 结构，用于应用和 provider adapter 交换请求与响应。它目前只是接口约定，不会调用 MuOS 系统服务，也不包含模型、网络传输、加密、凭据管理或流式响应。
+应用通过 `sdk/include/muos_ai.h` 的 `muos_ai_complete` 在当前进程中调用指定的适配器。v1.5 为同步接口，适配器由应用传入。系统不自动联网，也不附带模型、账户或凭据。
 
-## 约定
+## 调用约定
 
-- 应用填写 `muos_ai_request_t`，文本按 UTF-8 字节传递，并将 `abi_version` 设为 `MUOS_AI_ABI_V1`。
-- provider 只能向输出缓冲区写入不超过 `capacity` 的字节，并设置实际写入的 `length`。响应不保证以 NUL 结尾。
-- provider 返回 `muos_ai_status_t`。调用方需要自行检查错误码和输出长度。
-- `userdata` 由 provider 管理，MuOS 不解释其内容。
-- 应用和 provider 都应检查输入、输出长度。头文件中的常量不代表系统预留了对应内存。
+- 请求和适配器的 `abi_version` 均设为 `MUOS_AI_ABI_V1`。适配器填写 `struct_size`、`complete` 以及可选的 `userdata`，请求的 `flags` 设为零。
+- `prompt` 必填，`context` 可为空。文本按 UTF-8 字节传递，输入合计不超过 65536 字节。调用方提供容量为 1 至 65536 字节的输出缓冲区。
+- 适配器应在写入前检查容量，按实际写入字节数设置 `length`。输出没有隐含的 NUL 结束符，适配器不得更换缓冲区或更改容量。
+- 成功返回 `MUOS_AI_OK`。未提供回调返回 `MUOS_AI_ENOSYS`，参数或 ABI 不兼容返回 `MUOS_AI_EINVAL`，超限返回 `MUOS_AI_EOVERFLOW`。适配器篡改输出描述符时返回 `MUOS_AI_EIO`。失败时调用方看到的输出长度为零。
 
-凭据和网络策略应由将来的用户态 broker 或 provider 管理，不能写入内核、源码、ISO 或公开发布信息。provider 返回的数据应当按不可信输入处理。
+## 编译示例
 
-## 当前限制
+在仓库根目录执行 `.\sdk\build.ps1 -Example provider`，输出 `build\sdk\provider.elf`。示例 `sdk/examples/provider.c` 用本地回显函数演示请求传递和按长度读取输出，可以替换成自己的回调。
 
-当前没有 provider 注册服务或系统实现。应用可以据此开发适配器，但不能假设 MuOS 已提供 `muos_ai_complete` 系统调用。进程权限、取消、配额和界面集成仍未实现。
+回调与应用共享地址空间，必须来自可信代码。长度检查不能隔离越界写入。内核不提供推理系统调用、跨进程注册、密钥存储或远端传输。请勿在源码、ISO 或发布包里写入密钥。

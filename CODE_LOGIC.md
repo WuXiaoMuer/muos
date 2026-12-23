@@ -42,8 +42,8 @@ high_entry:     mov esp, stack_top  ; 16KB 内核栈(高地址)
 
 ### 2.2 boot_cd.s(El Torito 光盘路径)
 
-1. BIOS 加载引导扇区(boot.img 前半,由 make_iso.py 在偏移 4092 处补丁内核大小)到 0x7C00
-2. 实模式:读光盘其余部分到 0x8C00 → 开 A20 → **VBE 4F00/4F01/4F02 设置线性帧缓冲(0x6F00 处留下描述符)** → 建平坦 GDT → 置 PE 进入保护模式
+1. 光盘方式由 BIOS 把整个 El Torito 引导镜像装到 `0x7C00`，前 4096 字节为加载器，偏移 4092 记录内核长度。虚拟盘方式由 `boot_disk.s` 自重定位到 `0x600`，再从 LBA 8192 分批读取相同的载荷。构建脚本限制加载结束地址不超过 `0x90000`。
+2. 加载器启用 A20，显示分辨率选择菜单，探测并设置 VBE 模式，将帧缓冲描述符写入 `0x6F00`。失败时保留 VGA 文本模式。
 3. 把内核 flat binary 拷到 0x100000,远跳 `(0x08, 0x100000)`
 4. **自建 Multiboot info**:`boot_cd.s` 在进入保护模式前用 `INT 15h, AX=E820` 收集内存图,写到 `0x5800`(每项带 4 字节 size=20 前缀),再在 `0x5600` 填 `flags=MEM|MMAP`、mem_lower/mem_upper、mmap_length/mmap_addr;EBX 指向 `0x5600`。内核据 0x6F00 的 `VBE1` 魔数启用帧缓冲(与是否有多 mem 信息无关)
 
@@ -54,14 +54,17 @@ serial → vga → GDT → IDT(256 项)→ PIC(重映射+全屏蔽)
 → modules_init(mb)                [Multiboot -initrd 模块表提前解析]
 → mm_init(mb, kernel_end)         [mmap 解析 + 位图 + 全 RAM 恒等映射 + 模块页预留]
 → mm_enable_paging()              [CR0.PG|WP]
-→ fb_enable() + vga_repaint()     [仅 ISO 路径:映射 VBE 显存并重绘影子网格]
+→ fb_enable() + vga_repaint()     [图形模式下映射 VBE 显存并重绘影子网格]
 → kheap_init()                    [1MB 起步,按需增长到 16MB]
 → tss_init()                      [TSS + 8KB Ring0 入口栈 + ltr]
 → PIT 100Hz + IRQ0 → ATA 探测(primary master)→ keyboard → mouse(8042 aux / IRQ12)
 → task_init + task_register("kernel")
-→ tests_run()                     [90 项自检,失败打印 SELF-TEST FAILED]
-→ 启动动画 → shell_run()(内核栈上)
+→ proc_init → pipe_init → shell_run()
+→ fs_init → fs_persist_mount → swap_init（仅已挂载 MuFS）
+→ BIOS 图形模式进入 wm_run，退出后回到命令行
 ```
+
+内核和 TCP 自检仅在输入 `test` 后运行。
 
 ### 2.4 UEFI 路径(efi/main.c)
 
@@ -315,23 +318,18 @@ USER_SIGTRAMP = 0x08847000
 - `vga.c` 现在维护 80×25 的 `cells[]` 影子网格:文本模式下同步写 `0xB8000`;有 VBE 但尚未映射时只写影子;`fb_active()` 后每个单元直接 `fb_put_cell`。滚动在影子上 memmove 后整屏重绘;光标在帧缓冲下画白色下划线并先重绘旧单元。`vga_repaint()` 用于 `fb_enable()` 之后把启动早期已写入影子的横幅补画到屏幕。
 - 桌面/编辑器:所有 `0xB8000` 直写改为 `vga_put_cell/vga_get_cell`(`win7.c` 的 put_cell/fd/ft/ftn、鼠标反色保存恢复,`editor.c` 的行/状态/帮助/光标),因此两种显示后端行为一致。
 
-### 7.10 像素窗口管理器(wm.c;gui.c 仅保留旧原型)
+### 7.10 图形桌面
 
-- `fb.c` 额外导出 `fb_pixel/fb_get_pixel/fb_fill_rect/fb_text/fb_palette`,按 bpp 读写任意像素;`mouse_get_pixels` 暴露 640×400 的原始鼠标坐标(文本桌面用的是 8×16 单元坐标)。
-- `pixel` 命令进入 `wm_run()`:运行时用 `mm_alloc_pages` 分配全屏 32-bit 后备缓冲(屏幕尺寸×4)与每个窗口的 body 后备缓冲(378×237×4);窗口结构保存位置/标题/文本/开关/滚动行/输入框/列表选中与列表滚动,`order[]` 是 z-order;共 4 个窗口(Terminal/System/Editor/Widgets)。
-- 合成:先把渐变桌面写入屏幕缓冲,再按 z-order 画窗口阴影/边框/标题栏(焦点窗口蓝色)/关闭按钮,逐像素拷入该窗口 body 缓冲;底部任务栏显示操作提示;最后画 10×14 鼠标箭头并 `fb_blit32` 一次性提交(16/24/32bpp 都支持)。
-- 裁剪栈:8 级 `clip_stack`,每次 `body_render`/`compose` 从满幅开始,`clip_push` 与当前矩形求交,`buf_rect`/`buf_text` 的每个像素都再受当前裁剪矩形约束;窗口 body 合成、列表视口、任务栏文本分别 push/pop,保证控件内容不会越界绘制。
-- 文本:`buf_text` 用 `font8x8_basic`,每个字模行重复两次得到 8×16;`buf_text_s` 按整数倍缩放字模(菜单标题用 2 倍 16×16);`body_render_text` 按窗口宽度预留右侧 10px 滚动条后换行,只绘制从 `scroll` 起的可见行并画绿色光标;`win_total_lines` 统计换行后的总行数,滚动条 thumb 高度按可视/总行数比例,点击或拖动轨道用 `scroll_drag` 反算起始行。
-- 控件:Widgets 窗口的 `body_render_widgets` 绘制两个按钮(Say Hello / Clear Log)、单行输入框(含光标)、列表控件与 Menu 下拉菜单;点击按钮通过 `widget_button_at` 命中后把消息写入 Terminal 日志或清空日志;列表 `draw_list` 在 6 行视口内绘制 10 项(选中行蓝底),`list_clamp` 保证选中项可见,点击行设置 `list_sel`、点击/拖动右侧滚动条用 `list_scroll_drag` 设置起始行,状态行显示 `sel: <item>`;`draw_menu` 在按钮下方弹出 3 项菜单(2 倍字号标题),`menu_item_at` 命中后 `menu_choose` 执行 Say Hello/Clear Log/About 并关闭弹层;Widgets 获得焦点时键盘写入输入框(退格/字符,回车同时接受 `\r` 与 `\n` 并把内容发送到 Terminal),其他窗口继续直接编辑文本。
-- 事件循环:每 10ms(PIT)读 `mouse_get_pixels`(640×400 缩放到屏幕)与按键;按下时按 z-order 命中窗口:关闭按钮关闭、标题栏开始拖动(下一次移动按偏移挪动并夹在屏内)、文本窗口右侧滚动条进入拖动、Widgets 菜单/按钮/列表行/列表滚动条立即处理、内容区聚焦并置顶;ESC 退出。
-- 退出时保存的 80×25 文本单元经 `vga_put_cell` 恢复后 `vga_repaint()`。`-kernel`(无 VBE)下提示需要 ISO。
+`gui_run` 按显示后端选择 `wm_run` 或 `win7_run`。图形桌面按当前分辨率分配背景和合成缓冲。`tools/artwork.py` 生成调色板、游程编码的湖景和四组灰阶字形。调节壁纸时重新解码。鼠标和键盘事件、时钟秒数变化才触发重绘。
+
+窗口按 `order` 顺序绘制，命中检测按相反顺序进行。每个应用保留自己的窗口位置、可见状态和最小化状态。笔记在内存中编辑，显式保存时写入 `notes.txt`。挂载 MuFS 后，五项偏好写入带版本标记的 `desktop.cfg`。单独的文本后端仍维护 80 × 25 的字符缓冲。
 
 ### 7.11 分区表与 FAT32 / ext2 读写(part.c / fat.c / ext2.c)
 
 - `part.c`:读 LBA0;无 `0xAA55` 签名即“整盘卷”(MuFS 或裸 FAT),有签名则视为分区表。若某项类型为 `0xEE`(保护性 MBR),读 LBA1 的 GPT 头(`EFI PART`),用 header 的 entries LBA/数量/项大小遍历条目,只保留 Basic Data GUID(`A2A0D0EB-E5B9-3344-87C0-68B6B72699C7`,按磁盘小端字节比较),名字按 UTF-16LE 低字节转 ASCII;否则解析 MBR 4 个 16 字节条目。`part_is_partitioned()` 供 `fs.c` 判断“不要格式化这块盘”。
 - `fat.c`:取第一个能通过 BPB 校验的分区(或整盘)。校验 512B/扇区、`fat_size16==0`、固定根目录项为 0、合法 spc(1..32 且 2 的幂)、FAT 数 1–2;计算 `fat_start = 分区起点 + reserved`、`data_start = fat_start + nfats*fsz32`。簇链读取:按 `cluster*4` 定位 FAT 扇区,取低 28 位。目录遍历把整个目录簇读入 16KB 缓冲;`0x00` 结束、`0xE5` 删除;`attr&0x3F==0x0F` 为 LFN 项,按序号把 UTF-16 字符写回 `(seq-1)*13` 位置,遇到短项时优先用 LFN 比较(否则 8.3 名),比较不区分大小写。`fat_read_file` 按 size 逐簇拷贝。`fat_list` 输出 `D/F size name` 行。写入路径(`fat_write_file`)只处理 8.3 名:路径拆成父目录 + 文件名,`make_short` 把名字规范成 11 字节(非法字符换 `_`),`dir_slot` 在父目录簇链里找同名项或第一个 `0xE5/0x00` 空槽(目录满时分配新簇并链接);覆盖时先 `free_chain` 释放旧簇链,再逐个 `alloc_cluster`(扫描 FAT 空项、置 EOC)、链接、按簇写数据;最后原地更新目录项的起始簇/大小。FAT 的每次修改都同时写所有 FAT 副本。
 - `ext2.c`:`ext2_init` 只接受 0x83/GPT 分区(或整盘),读分区 +1024 的超级块校验 `0xEF53`,取 `1K<<log_block_size`、组大小/inode 大小(rev0 固定 128);组描述符表位于 `first_data_block+1`,按 `group*32` 字节偏移取 inode table 块号。`read_inode` 按 `(ino-1)/ipg` 与 `%ipg` 定位 128 字节 inode;目录项是 `{inode, rec_len, name_len, name}` 线性表。文件块支持 12 个直接块 + 单/双/三级间接(读路径 `inode_block` 逐级解引用,最大文件可达 `(12+ptr+ptr²+ptr³)` 块);写路径分配直接块、一级间接与**二级间接**(double-indirect 指针块 → 二级指针块 → 数据块,顺序写入时只保留当前二级块)。写入路径:`ext2_write_file` 拆父目录/文件名,已存在则先 `free_inode_blocks` 释放直接、单/双/三级间接树(清空指针),新文件用 `alloc_inode`(扫描 inode 位图)分配 inode 后 `dir_add` 插入目录项(复用空槽或分裂最后一项的 `rec_len` 余量,无余量则追加目录块);数据块由 `alloc_block` 扫描块位图分配,写零填充尾部,单/双间接块按需分配,最后更新 `i_size/i_blocks`,并同步超级块与组描述符的空闲计数。写路径使用静态 `mapbuf/indbuf_w/dindbuf_w/lvl2buf_w` 而不是 4KB 栈局部,避免嵌套调用压垮 8KB 内核栈。
-- 集成:内核在 `ata_init` 后依次调用 `part_init/fat_init/ext2_init`;`fs_persist_mount` 看到分区表就保持内存模式,避免把 FAT/ext2 盘格式化成 MuFS。Shell 增加 `part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write`,并让 `ls`/`cat` 接受 `/fat`、`/ext2` 路径;`tools/make_fs_images.py` 生成带 MBR 或保护性 MBR+GPT 的 FAT32 镜像与一个 4MB ext2 镜像,`tools/test_fs_read.py` 多次启动覆盖 MBR FAT32、GPT FAT32、ext2 读写、VFS 挂载读写与二次启动持久化。
+- 集成:内核在 `ata_init` 后依次调用 `part_init/fat_init/ext2_init`;`fs_persist_mount` 保留未知磁盘，带专用标识的 MuOS 虚拟盘在字节 512 读取超级块。Shell 增加 `part/fatls/fatcat/fatwrite/ext2ls/ext2cat/ext2write`,并让 `ls`/`cat` 接受 `/fat`、`/ext2` 路径;`tools/make_fs_images.py` 生成带 MBR 或保护性 MBR+GPT 的 FAT32 镜像与一个 4MB ext2 镜像,`tools/test_fs_read.py` 多次启动覆盖 MBR FAT32、GPT FAT32、ext2 读写、VFS 挂载读写与二次启动持久化。
 - VFS 挂载(syscall.c):`vfs_lookup` 在 `/fat`、`/ext2` 前缀处短路,用 `fat_stat/ext2_stat` 判断目录或文件;文件产生 `VFS_T_EXT`(id=卷号),目录产生 `VFS_DIR_FAT/VFS_DIR_EXT2`。`open` 对卷内文件分配 `USER_FD_EXT`(保存卷号与卷内路径),支持 `O_CREAT/O_TRUNC`(创建/截断直接调用卷写入);`read` 调用 `fat_read_at/ext2_read_at`(FAT 走簇链跳过整簇;ext2 直接按逻辑块定位)。`write` 是“读整文件 → 修改 → 整文件回写”:按 `max(旧大小, 偏移+长度)` 从内核堆 `kmalloc` 一个暂存缓冲(用完即 `kfree`),先 `*_read_at` 读入旧内容,按偏移覆盖并保留尾部,再调 `fat_write_file/ext2_write_file` 写穿;缓冲大小上限 8MB,超出返回 `EFBIG`。`stat/fstat/lseek` 通过卷内文件大小实现,`getdents64` 用 `fat_list/ext2_list` 的输出逐行枚举,让 `ls /fat`、BusyBox 等标准工具无需改动即可浏览挂载卷。`unlink` 转到 `fat_delete_file/ext2_delete_file`(FAT 标记 LFN 与短项为 0xE5 并释放簇链;ext2 合并目录项、释放数据块与 inode 位图),`rename` 转到 `fat_rename_file/ext2_rename_file`(在新目录写项、再删旧项,数据块不动;跨卷返回 `EXDEV`),`mkdir` 在父目录存在且为目录时调 `fat_mkdir/ext2_mkdir`(FAT 分配一个簇并写 `.`/`..`;ext2 分配 inode + 一个数据块并递增父目录链接数),`rmdir` 调 `fat_rmdir/ext2_rmdir`(只接受仅剩 `.`/`..` 的空目录:FAT 先扫描目录链再删除项并释放簇链,ext2 释放数据块/inode 位图并递减父链接数),目录 `rename` 调 `fat_rename_dir/ext2_rename_dir`(FAT 在主目录写新项、跨父目录时修正子目录 `..` 再删旧项;ext2 更新 `..` inode 与两侧链接数;两者都拒绝把目录移入自身子树)。`/lib/<name>` 还会按基名匹配 Multiboot `-initrd` 模块,产生 `VFS_T_BLOB`(只读、大小可超过 64KB RAM FS 槽),`/mod/<n>` 直接暴露模块 n,`read` 从模块的连续物理区间拷贝;这样真实 musl loader/libc 不必塞进 MuFS。根目录枚举在卷存在时额外列出 `fat`/`ext2`。
 
 ### 7.12 安全与 ACPI(acpi.c / mm.c / user.c)
@@ -343,11 +341,11 @@ USER_SIGTRAMP = 0x08847000
 
 ## 八、Shell / FS / 桌面
 
-- **shell.c**:256 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;41 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 MuFS 中的 ELF(自动去掉前导 `/`,裸命令名依次查 `bin/<name>` 与 `opt/*/bin/<name>` 且全部参数作为 argv;`fat/...`、`ext2/...` 路径把外部卷上的 ELF 读入内核堆后执行),`mods`/`execmod <n> [args...]` 运行 Multiboot module;`ls [path]` 对 `/fat`、`/ext2` 走卷列表,对其他路径按 MuFS 前缀列出文件(并写串口)。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整文件(上限 3MB)。
+- **shell.c**:256 字节行编辑(方向键/历史/Tab 补全),`tokenize` 支持单双引号并保留引号内空格,MAX_ARGS=16 硬边界;41 条命令 if/else 分发(命令表 `cmd_docs[]` 同时驱动分组 help、`help <cmd>` 详情与 Tab 补全;未知命令给出提示);`run [mode]` 运行内嵌 ELF(模式覆盖 fault/pie/dyn/tls/net/tcp/perm/vfs/fork/sched/thread/blkpoll/sig/poll/mmapfile/at/pipe/ata 等,`dyn` 先写 `/lib` 再跑动态程序),`desktop` 选择首选桌面，`textdesk` 进入文本桌面、`pixel` 进入像素窗口管理器,`exec <file>` 运行 MuFS 中的 ELF(自动去掉前导 `/`,裸命令名依次查 `bin/<name>` 与 `opt/*/bin/<name>` 且全部参数作为 argv;`fat/...`、`ext2/...` 路径把外部卷上的 ELF 读入内核堆后执行),`mods`/`execmod <n> [args...]` 运行 Multiboot module;`ls [path]` 对 `/fat`、`/ext2` 走卷列表,对其他路径按 MuFS 前缀列出文件(并写串口)。启动时把内嵌 ELF 复制为 `hello.elf`;`cat` 按 fd 流式输出完整文件(上限 3MB)。
 - **fs.c**:64 文件槽 + 32 目录槽;文件数据不在结构体内,而是按页动态分配(`file_reserve` 倍增到 3MB 上限、`mm_alloc_pages` 连续页),`fs_fd_data` 返回该缓冲指针,空文件为 NULL;`fs_init`/删除/最后引用释放时归还页。路径是相对 root 的多级字符串(如 `tmp/x`),`fs_mkdir/fs_rmdir/fs_dir_get/fs_parent_is_dir` 支持子目录、非空目录拒绝与直接子项枚举。文件槽位带 `refs` 与 `deleted` 标志:unlink 时若仍有 fd 打开则清空名字但保留数据与块,最后一个 `fs_unref` 才释放槽位;`fs_rename_dir` 整棵子树改名(先校验全部新名字长度、拒绝目标已存在/移入自身)。`fs_read_at/fs_write_at/fs_fd_truncate/fs_truncate` 供系统调用层按偏移读写,`fs_rename` 可跨目录改名/覆盖(重名校验、父目录校验、内容保留)。
-- **MuFS v3 持久化(同一文件底部)**:磁盘布局 = 块 0 超级块(`MUFS`/版本/generation)、块 1 块位图、块 2–4 inode 表(64×144B)、块 5 目录表(32×80B)、块 6–11 元数据日志、块 12 起 4KB 数据块(共 4MB)。inode 有 8 个直接块 + 1 个单间接块(1024 指针),`file_block_alloc` 按逻辑块号分配并回写间接块。`fs_persist_mount()` 在 `fs_init` 后调用:日志头有效则先重放副本,再校验超级块(版本/块大小/容量/槽数),匹配则读入位图、inode/目录表并把文件体逐块读进页缓冲;否则(磁盘足够大且未分区)格式化为空。写路径 `persist_inode` 只写 144B 的 inode,`persist_data` 只写涉及的 4KB 块并更新位图;结构性变更(create/delete/rename/mkdir/rmdir/chmod/chown/truncate 归零)走 `persist_meta()` 日志提交:写位图/inode/目录副本 → 写日志头(`MUL3` + generation)→ 写真实块 → 清头。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部文件块;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。
+- **MuFS v3 持久化(同一文件底部)**:磁盘布局 = 块 0 超级块(`MUFS`/版本/generation)、块 1 块位图、块 2–4 inode 表(64×144B)、块 5 目录表(32×80B)、块 6–11 元数据日志、块 12 起 4KB 数据块(共 4MB)。inode 有 8 个直接块 + 1 个单间接块(1024 指针),`file_block_alloc` 按逻辑块号分配并回写间接块。`fs_persist_mount()` 在 `fs_init` 后调用:先校验超级块，再按代次检查日志并重放，成功后读入位图、inode/目录表并把文件体逐块读进页缓冲;否则使用 RAM。写路径 `persist_inode` 只写 144B 的 inode,`persist_data` 只写涉及的 4KB 块并更新位图;结构性变更(create/delete/rename/mkdir/rmdir/chmod/chown/truncate 归零)走 `persist_meta()` 日志提交:写位图/inode/目录副本 → 写日志头(`MUL3` + generation)→ 写真实块 → 清头。`fs_sync()` 递增 generation、重写超级块 + 全部元数据 + 全部文件块;`fsync(118)/sync(36)` 调用它。无盘时 `persist_active=false`,全部是内存操作。
 - **editor.c**:128 行 × 79 列全屏编辑器;静态 10KB IO 缓冲(修复旧版 1KB 存盘截断),^S 保存 ^R 重载,PgUp/PgDn 翻页;运行时隐藏硬件光标、用反色单元作光标。
-- **win7.c**:文本模式 Win7 风格桌面——行 0 标题、1..23 桌面、24 任务栏;窗口按 z-order 绘制(活动窗口最后),鼠标点击/标题栏拖拽/最小化/最大化/关闭,开始菜单鼠标/键盘双操作,桌面图标可见;任务栏显示实时内存与 CMOS RTC `HH:MM:SS`。`desktop`/`gui` 命令共用此实现;`run` 之外的 Text Editor/Calculator 可从菜单或图标启动(Calculator 聚焦时直接吃数字/运算符)。
+手动调用 `textdesk` 可进入 `win7.c` 的文本桌面。系统总览为默认窗口，侧栏、顶部时钟和底部提示常驻。
 - **mouse.c + rtc.c**:PS/2 鼠标初始化(0xA8/命令字节/0xF6/0xF4)与 3 字节包解析(9 位 dx/dy、溢出位、按键),映射为 80×25 文本单元;`rtc_read_time` 处理 UIP、BCD/12 小时制,失败时任务栏回退 `UP:MM`。
 - **logo.c**:ASCII 立体字标(`muos_logo[]`,仅 0x20–0x7E,兼容 VGA 文本与 VBE 的 8×8 字模)。`logo_print_3d(row,col)` 先画右移 2 列、下移 1 行的深灰投影,再按行用白→青→蓝渐变覆盖字面;`logo_show()` 清屏并绘制 44×12 边框面板、版本/ABI 标语与操作提示,启动 shell 与 `logo` 命令共用,`MUOS_VERSION` 也在这里定义(win7 About 窗口用同一套字标)。
 - **vga.c**:维护 80×25 影子 `cells[]`;文本模式同步写 `0xB8000`,VBE 模式下改由 `fb.c` 逐单元渲染;`vga_hide_cursor/show_cursor` 用 CRTC start/end 保存/恢复 BIOS 光标形状(仅文本模式),桌面与编辑器绘制自己的光标。

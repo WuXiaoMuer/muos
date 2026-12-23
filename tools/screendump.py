@@ -23,8 +23,7 @@ def main():
             "-no-reboot", "-no-shutdown"]
     sh = Shell(args, LOG, 4477)
     try:
-        sh.start()
-        sh.type("pixel\n")
+        sh.start(ready="[desktop] ready")
         time.sleep(1.5)
         sh._cmd({"execute": "screendump", "arguments": {"filename": out}})
     finally:

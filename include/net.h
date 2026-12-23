@@ -2,6 +2,8 @@
 #define MUOS_NET_H
 #include "types.h"
 
+void net_selftest(void);
+
 /* Minimal IPv4 stack over an RTL8139 (`-nic user,model=rtl8139`) or an
  * Intel E1000 (`-nic user,model=e1000`; the RTL is probed first).
  * Supported: ARP, IPv4, ICMP echo, UDP, DHCP and a small TCP client /

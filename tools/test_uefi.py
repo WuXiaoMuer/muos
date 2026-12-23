@@ -42,6 +42,7 @@ def main():
     sh = Shell(args, LOG, 4465)
     try:
         sh.start(timeout=180)
+        sh.selftest()
         sh.run("run net")
     finally:
         sh.close()

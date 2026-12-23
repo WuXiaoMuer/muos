@@ -81,7 +81,7 @@ void vga_clear(void) {
     uint16_t blank = vga_entry(' ', vga_color);
     for (size_t i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) cells[i] = blank;
     if (fb_active()) {
-        fb_clear(0x000000);
+        fb_clear(fb_palette(0));
     } else if (text_visible) {
         for (size_t i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) VGA_BUFFER[i] = blank;
     }
@@ -104,7 +104,7 @@ void vga_repaint(void) {
 
 void vga_scroll(void) {
     if (vga_row < VGA_HEIGHT) return;
-    memcpy(cells, cells + VGA_WIDTH,
+    memmove(cells, cells + VGA_WIDTH,
            (VGA_HEIGHT - 1) * VGA_WIDTH * sizeof(uint16_t));
     uint16_t blank = vga_entry(' ', vga_color);
     for (size_t i = (VGA_HEIGHT - 1) * VGA_WIDTH; i < VGA_HEIGHT * VGA_WIDTH; i++)

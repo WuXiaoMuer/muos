@@ -23,6 +23,7 @@ def main():
     sh = Shell(args, log, 4491)
     try:
         sh.start()
+        sh.selftest()
         sh.run_checked("run evfd")
     finally:
         sh.close()

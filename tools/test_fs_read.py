@@ -26,6 +26,8 @@ def boot(image, commands, port, tag):
     sh = Shell(args, log, port)
     try:
         sh.start()
+        if tag == "fat":
+            sh.selftest()
         for cmd in commands:
             sh.run(cmd)
     finally:

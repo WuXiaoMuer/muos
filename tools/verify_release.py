@@ -1,8 +1,7 @@
 """verify_release.py - release smoke test for both boot paths.
 
 - kernel (-kernel): self-tests 90/0, exec hello.elf prints USER-HELLO-OK
-- ISO (-cdrom): self-tests 90/0, `run fault` kills only the process (no
-  panic) and the shell still runs a program afterwards
+- ISO (-cdrom): desktop opens, self-tests 90/0, exec and shell remain responsive
 """
 import os
 import sys
@@ -42,6 +41,7 @@ def kernel_path():
     sh = Shell(args, log, 4488)
     try:
         sh.start()
+        sh.selftest()
         tests_ok = "Results: 90 passed, 0 failed" in sh.text()
         hello_ok = exec_hello(sh)
         text = sh.text()
@@ -59,6 +59,7 @@ def iso_path():
     sh = Shell(args, log, 4489)
     try:
         sh.start()
+        sh.selftest()
         tests_ok = "Results: 90 passed, 0 failed" in sh.text()
         # The ISO loader now builds a synthetic Multiboot info with the BIOS
         # E820 map, so the sandbox usually fits and hello.elf runs. Very

@@ -39,6 +39,7 @@ def main():
     sh = Shell(args, log, 4486)
     try:
         sh.start()
+        sh.selftest()
         sh.run("mods")
         sh.run("execmod 0 /lib/hello.wasm")
     finally:

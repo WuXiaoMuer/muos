@@ -32,6 +32,10 @@ bool_t pipe_valid(int id) {
     return (id >= 0 && id < PIPE_MAX && pipes[id].used) ? true : false;
 }
 
+void pipe_release(int id) {
+    if (pipe_valid(id) && pipes[id].writers == 0) pipes[id].used = false;
+}
+
 uint32_t pipe_fill(int id) {
     if (!pipe_valid(id)) return 0;
     return pipes[id].count;

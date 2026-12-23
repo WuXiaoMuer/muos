@@ -49,17 +49,17 @@ $argsList = @("-m", "$Mem", "-nic", "user,model=rtl8139", "-serial", "stdio")
 if ($Kernel) {
     $argsList += @("-kernel", "$BuildDir\kernel.elf")
 } else {
-    if (-not (Test-Path "$Root\muos.iso")) { throw "muos.iso missing; run .\build.ps1 -Iso" }
-    $argsList += @("-cdrom", "$Root\muos.iso")
+    $iso = "$Root\muos.iso"
+    if (-not (Test-Path $iso)) { $iso = "$Root\muos-i386.iso" }
+    if (-not (Test-Path $iso)) { throw "No MuOS ISO in this folder" }
+    $argsList += @("-cdrom", $iso, "-boot", "d", "-device", "AC97", "-rtc", "base=localtime")
 }
 
 if ($Disk) {
-    $img = "$BuildDir\ata_disk.img"
-    if (-not (Test-Path $img)) {
-        # 8MB raw image; MuFS/ATA tests reuse the same file.
-        $fs = [System.IO.File]::Create($img)
-        $fs.SetLength(8MB)
-        $fs.Close()
+    $img = "$Root\muos-data.img"
+    if (-not (Test-Path -LiteralPath $img)) {
+        & python "$Root\tools\make_mufs.py" $img
+        if ($LASTEXITCODE -ne 0) { throw "Could not create MuFS image" }
     }
     $argsList += @("-drive", "file=$img,format=raw,if=ide")
 }

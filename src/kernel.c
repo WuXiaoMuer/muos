@@ -24,7 +24,6 @@
 #include "part.h"
 #include "fat.h"
 #include "ext2.h"
-#include "swap.h"
 #include "acpi.h"
 #include "net.h"
 #include "audio.h"
@@ -33,7 +32,6 @@
 #include "fb.h"
 #include "task.h"
 #include "shell.h"
-#include "test.h"
 #include "string.h"
 #include "logo.h"
 
@@ -66,7 +64,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     /* Boot banner - VGA */
     vga_setcolor(vga_entry_color(VGA_LIGHT_CYAN, VGA_BLACK));
     vga_print("============================================\n");
-    vga_print("             MuOS Kernel v1.2\n");
+    vga_print("             MuOS Kernel " MUOS_VERSION "\n");
     vga_print("         x86 32-bit Microkernel\n");
     vga_print("============================================\n\n");
     vga_setcolor(vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));
@@ -181,7 +179,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         vga_print(" KB)\n");
         serial_write("[OK] ATA disk present\n");
 
-        /* Partition table, then read-only FAT32 / ext2 volumes. */
+        /* Discover the partition table and any FAT32 or ext2 volumes. */
         part_init();
         if (fat_init()) {
             vga_print("[OK] FAT32: ");
@@ -196,10 +194,6 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
             serial_write("[OK] ext2 mounted\n");
         }
 
-        /* Page swap: only claim the disk tail when no partition table and
-         * no FAT32/ext2 volume occupies it (i.e. this is the MuFS disk). */
-        if (!part_is_partitioned() && !fat_present() && !ext2_present())
-            swap_init();
     } else {
         vga_print("[WARN] No ATA disk on the primary bus\n");
         serial_write("[WARN] No ATA disk\n");
@@ -220,10 +214,10 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     if (net_init()) {
         vga_print("[OK] Network: ");
         vga_print(net_driver_name());
-        vga_print(", 10.0.2.15/24\n");
+        vga_putchar('\n');
         serial_write("[OK] network initialized\n");
     } else {
-        vga_print("[WARN] No supported network card (RTL8139/E1000)\n");
+        vga_print("[WARN] No supported network card (RTL8139/E1000/VirtIO)\n");
         serial_write("[WARN] no supported network card\n");
     }
 
@@ -258,30 +252,10 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     vga_print("[OK] Scheduler\n");
     serial_write("[OK] Scheduler started\n");
 
-    /* 9c. Built-in self-test suite (runs before entering shell).
-     * Register the kernel as a task first so the task tests pass. */
+    /* Tests run on demand from the shell. */
     task_register("kernel");
     proc_init();
     pipe_init();
-    tests_run();
-
-    /* Boot animation */
-    vga_setcolor(vga_entry_color(VGA_LIGHT_CYAN, VGA_BLACK));
-    vga_print("\n  Starting MuOS " MUOS_VERSION);
-    for (int i = 0; i < 6; i++) {
-        for (volatile int d = 0; d < 2000000; d++) __asm__ volatile("nop");
-        vga_putchar('.');
-    }
-    vga_print("\n\n");
-    vga_setcolor(vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));
-
-    /* 10. Enter shell directly on the kernel stack. The original
-     * task-stack handoff (built a fake interrupt frame in a freshly
-     * allocated stack) was unreliable — the physical frames handed out
-     * above 4MB were not mapped by the page tables, so touching the
-     * stack page faulted. For a single-task system, calling shell_run()
-     * from the kernel stack works fine; real multitasking returns with
-     * the user-mode milestone (see ROADMAP.md). */
 
     /* Rename the registered task to "shell" so the running entity
      * still appears with the right name in `tasks` / `ps`. */
@@ -291,10 +265,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         t->name[TASK_NAME_MAX - 1] = '\0';
     }
 
-    /* The shell runs as a normal C call from the boot task entry
-     * (kernel stack), not as a context-switched task. The scheduler
-     * and task structs are kept around for `tasks` / `ps` / `task_*`
-     * introspection but no actual switching happens. */
+    /* The shell and desktop share the boot task stack. */
     __asm__ volatile ("cld; sti");
     shell_run();
     for (;;) { __asm__ volatile ("hlt"); }

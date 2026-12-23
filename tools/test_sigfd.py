@@ -25,6 +25,7 @@ def main():
     sh = Shell(args, log, 4492)
     try:
         sh.start()
+        sh.selftest()
         sh.run_checked("run sigfd")
     finally:
         sh.close()

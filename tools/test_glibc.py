@@ -42,6 +42,7 @@ def main():
     sh = Shell(args, log, 4484)
     try:
         sh.start()
+        sh.selftest()
         sh.run("mods")
         sh.run("execmod 0")
         sh.run("execmod 1 GLIBC-OK")

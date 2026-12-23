@@ -15,6 +15,7 @@ KERNEL_VBASE equ 0xC0000000
 section .text
 global start
 extern kernel_main
+extern _bss_start, _kernel_end
 
 start:
     jmp real_start
@@ -26,13 +27,15 @@ align 4
 
 real_start:
     cli
+    cld
     mov esi, eax            ; 保存 multiboot magic(esi 不会被下面的循环用到)
 
-    ; --- 清空自举页目录 ---
-    mov edi, boot_pd - KERNEL_VBASE
+    ; The flat ISO path needs explicit BSS clearing, including boot_pd.
+    mov edi, _bss_start - KERNEL_VBASE
+    mov ecx, _kernel_end - KERNEL_VBASE
+    sub ecx, edi
     xor eax, eax
-    mov ecx, 1024
-    rep stosd
+    rep stosb
 
     ; --- PT0: 物理 0..4MB ---
     mov edi, boot_pt0 - KERNEL_VBASE

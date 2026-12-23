@@ -26,6 +26,7 @@ def main():
     sh = Shell(args, LOG, 4464)
     try:
         sh.start()
+        sh.selftest()
         sh.run("cpus")
         time.sleep(0.6)
         sh.run("cpus")

@@ -67,7 +67,7 @@ bool_t rtc_read_datetime(rtc_datetime_t* out) {
     uint8_t century  = cmos_read(0x32);
     uint8_t status   = cmos_read(0x0B);
 
-    if (rtc_updating()) return false;
+    if (rtc_updating() || cmos_read(0x00) != sec) return false;
 
     bool_t pm  = (hour & 0x80) != 0;
     bool_t h12 = !(status & 0x02);
@@ -89,16 +89,15 @@ bool_t rtc_read_datetime(rtc_datetime_t* out) {
         if (pm) hour += 12;
     }
 
-    if (month < 1 || month > 12 || day < 1 ||
-        day > days_in_month(2000 + year, month) ||
-        hour >= 24 || min >= 60 || sec >= 60) return false;
-
     uint16_t full_year;
     if (century >= 19 && century <= 21) {
         full_year = (uint16_t)(century * 100 + year);
     } else {
         full_year = (uint16_t)(2000 + year);
     }
+
+    if (month < 1 || month > 12 || day < 1 || day > days_in_month(full_year, month) ||
+        hour >= 24 || min >= 60 || sec >= 60) return false;
 
     out->year = full_year;
     out->month = month;

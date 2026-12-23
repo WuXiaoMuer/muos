@@ -11,9 +11,9 @@ static fs_dir_t  dirs[FS_MAX_DIRS];
 
 /* MuFS block-backed persistence (defined at the bottom of this file). */
 static void persist_meta(void);
-static void persist_inode(int i);
-static void persist_data(int fd, uint32_t offset, uint32_t len);
-static void persist_bitmap(void);
+static bool_t persist_inode(int i);
+static bool_t persist_data(int fd, uint32_t offset, uint32_t len);
+static bool_t persist_bitmap(void);
 static void blocks_trim(fs_file_t* f, uint32_t keep_bytes);
 static void blocks_release(fs_file_t* f);
 
@@ -271,8 +271,8 @@ int fs_write(int fd, const char* data, uint32_t len) {
         persist_bitmap();
     }
     files[fd].mtime = files[fd].ctime = rtc_now();
-    persist_inode(fd);
-    if (len) persist_data(fd, 0, len);
+    bool_t written = len ? persist_data(fd, 0, len) : persist_inode(fd);
+    if (!written) return -1;
     return (int)len;
 }
 
@@ -543,8 +543,7 @@ int fs_write_at(int fd, uint32_t offset, const char* data, uint32_t len) {
     if (len) memcpy(files[fd].data + offset, data, len);
     if (offset + len > files[fd].size) files[fd].size = offset + len;
     files[fd].mtime = files[fd].ctime = rtc_now();
-    persist_inode(fd);
-    persist_data(fd, offset, len);
+    if (!persist_data(fd, offset, len)) return -1;
     return (int)len;
 }
 
@@ -657,7 +656,7 @@ int fs_chown_path(const char* path, uint32_t uid, uint32_t gid) {
 #define MUFS_INODE_SIZE     144u
 #define MUFS_DIRENT_SIZE    80u
 
-#define MUFS_SB_BLOCK       0u
+static uint32_t super_offset;   /* 512 on the bootable IDE appliance */
 #define MUFS_BITMAP_BLOCK   1u
 #define MUFS_INODE_BLOCK    2u
 #define MUFS_INODE_BLOCKS   3u
@@ -734,8 +733,9 @@ static uint32_t blk_alloc(void) {
     return 0;
 }
 
-static void blk_write(uint32_t b, const void* src, uint32_t len) {
-    ata_write_bytes(b * MUFS_BLOCK_SIZE, src, len);
+static bool_t blk_write(uint32_t b, const void* src, uint32_t len) {
+    if (b >= disk_blocks || len > (disk_blocks - b) * MUFS_BLOCK_SIZE) return false;
+    return ata_write_bytes(b * MUFS_BLOCK_SIZE, src, len) == (int)len;
 }
 
 static void blk_read(uint32_t b, void* dst, uint32_t len) {
@@ -776,9 +776,8 @@ static uint32_t file_block_alloc(fs_file_t* f, uint32_t lb) {
     return iblk_tmp[lb];
 }
 
-static void persist_bitmap(void) {
-    if (!persist_active) return;
-    blk_write(MUFS_BITMAP_BLOCK, block_map, MUFS_BLOCK_SIZE);
+static bool_t persist_bitmap(void) {
+    return !persist_active || blk_write(MUFS_BITMAP_BLOCK, block_map, MUFS_BLOCK_SIZE);
 }
 
 /* Free the on-disk blocks that back a file beyond `keep_bytes`, including
@@ -821,8 +820,9 @@ static void blocks_release(fs_file_t* f) {
     persist_bitmap();
 }
 
-static void persist_inode(int i) {
-    if (!persist_active || i < 0 || i >= FS_MAX_FILES) return;
+static bool_t persist_inode(int i) {
+    if (!persist_active) return true;
+    if (i < 0 || i >= FS_MAX_FILES) return false;
     mufs_inode_t ino;
     memset(&ino, 0, sizeof(ino));
     memcpy(ino.name, files[i].name, FS_MAX_NAME);
@@ -836,30 +836,30 @@ static void persist_inode(int i) {
     ino.uid = files[i].uid;
     ino.gid = files[i].gid;
     ino.mode = files[i].mode;
-    ata_write_bytes(MUFS_INODE_BLOCK * MUFS_BLOCK_SIZE +
-                    (uint32_t)i * MUFS_INODE_SIZE, &ino, sizeof(ino));
+    return ata_write_bytes(MUFS_INODE_BLOCK * MUFS_BLOCK_SIZE +
+                    (uint32_t)i * MUFS_INODE_SIZE, &ino, sizeof(ino)) == (int)sizeof(ino);
 }
 
 /* Write the blocks touched by one file range, allocating as needed. */
-static void persist_data(int fd, uint32_t offset, uint32_t len) {
-    if (!persist_active || fd < 0 || fd >= FS_MAX_FILES || len == 0) return;
+static bool_t persist_data(int fd, uint32_t offset, uint32_t len) {
+    if (!persist_active || !len) return true;
+    if (fd < 0 || fd >= FS_MAX_FILES) return false;
     fs_file_t* f = &files[fd];
-    if (!f->data) return;
+    if (!f->data) return false;
     uint32_t first = offset / MUFS_BLOCK_SIZE;
     uint32_t last  = (offset + len - 1) / MUFS_BLOCK_SIZE;
     for (uint32_t lb = first; lb <= last; lb++) {
         uint32_t blk = file_block_alloc(f, lb);
-        if (!blk) break;
+        if (!blk) return false;
         uint32_t start = lb * MUFS_BLOCK_SIZE;
         uint32_t in_blk = (offset > start) ? (offset - start) : 0;
         uint32_t n = MUFS_BLOCK_SIZE - in_blk;
         uint32_t avail = (offset + len > start + in_blk)
                          ? (offset + len - (start + in_blk)) : 0;
         if (n > avail) n = avail;
-        if (n) blk_write(blk, f->data + start + in_blk, n);
+        if (n && !blk_write(blk, f->data + start + in_blk, n)) return false;
     }
-    persist_bitmap();
-    persist_inode(fd);
+    return persist_bitmap() && persist_inode(fd);
 }
 
 /* Full metadata commit: journal copies, header, real tables, header clear. */
@@ -938,30 +938,30 @@ static void write_sb(void) {
     sb.inode_count = FS_MAX_FILES;
     sb.dir_count = FS_MAX_DIRS;
     sb.generation = persist_gen;
-    ata_write_bytes(MUFS_SB_BLOCK * MUFS_BLOCK_SIZE, &sb, sizeof(sb));
+    ata_write_bytes(super_offset, &sb, sizeof(sb));
 }
 
-/* Reset the namespace and block bitmap for a fresh 4MB MuFS region. */
-static void format_mufs(void) {
-    for (int i = 0; i < FS_MAX_FILES; i++) {
-        file_forget(&files[i]);
-        memset(&files[i], 0, sizeof(files[i]));
-    }
-    for (int i = 0; i < FS_MAX_DIRS; i++) memset(&dirs[i], 0, sizeof(dirs[i]));
-
-    memset(block_map, 0xFF, sizeof(block_map));     /* all used ... */
-    for (uint32_t b = MUFS_DATA_BLOCK; b < disk_blocks; b++)
-        blk_mark(b, false);                          /* ... data free */
-
-    memset(inode_table, 0, sizeof(inode_table));
-    memset(dir_table, 0, sizeof(dir_table));
-    persist_gen = 1;
-    persist_active = true;
-
-    write_sb();
-    blk_write(MUFS_BITMAP_BLOCK, block_map, MUFS_BLOCK_SIZE);
-    blk_write(MUFS_INODE_BLOCK, inode_table, sizeof(inode_table));
-    blk_write(MUFS_DIR_BLOCK, dir_table, MUFS_BLOCK_SIZE);
+/* Never replay or initialize an unrecognized disk. The host creates
+ * opt-in data images with tools/make_mufs.py. */
+static bool_t replay_metadata(uint32_t generation) {
+    uint32_t jh[8];
+    if (ata_read_bytes(MUFS_JH_BLOCK * MUFS_BLOCK_SIZE, jh, sizeof(jh)) !=
+        (int)sizeof(jh)) return false;
+    if (!jh[0]) return true;
+    if (jh[0] != MUFS_J_MAGIC || jh[1] != generation) return false;
+    if (ata_read_bytes(MUFS_JB_BLOCK * MUFS_BLOCK_SIZE, block_map,
+                       sizeof(block_map)) != (int)sizeof(block_map) ||
+        ata_read_bytes(MUFS_JI_BLOCK * MUFS_BLOCK_SIZE, inode_table,
+                       sizeof(inode_table)) != (int)sizeof(inode_table) ||
+        ata_read_bytes(MUFS_JD_BLOCK * MUFS_BLOCK_SIZE, dir_table,
+                       sizeof(dir_table)) != (int)sizeof(dir_table)) return false;
+    if (!blk_write(MUFS_BITMAP_BLOCK, block_map, sizeof(block_map)) ||
+        !blk_write(MUFS_INODE_BLOCK, inode_table, sizeof(inode_table)) ||
+        !blk_write(MUFS_DIR_BLOCK, dir_table, sizeof(dir_table))) return false;
+    jh[0] = 0;
+    if (!blk_write(MUFS_JH_BLOCK, jh, sizeof(jh))) return false;
+    serial_write("[mufs] replayed metadata journal\n");
+    return true;
 }
 
 void fs_persist_mount(void) {
@@ -975,27 +975,18 @@ void fs_persist_mount(void) {
 
     mufs_sb_t sb;
 
-    /* Replay an interrupted metadata commit before reading the tables. */
-    {
-        uint32_t jh[8];
-        if (ata_read_bytes(MUFS_JH_BLOCK * MUFS_BLOCK_SIZE, jh, sizeof(jh)) ==
-                (int)sizeof(jh) && jh[0] == MUFS_J_MAGIC) {
-            ata_read_bytes(MUFS_JB_BLOCK * MUFS_BLOCK_SIZE, block_map,
-                           MUFS_BLOCK_SIZE);
-            ata_read_bytes(MUFS_JI_BLOCK * MUFS_BLOCK_SIZE, inode_table,
-                           sizeof(inode_table));
-            ata_read_bytes(MUFS_JD_BLOCK * MUFS_BLOCK_SIZE, dir_table,
-                           MUFS_BLOCK_SIZE);
-            blk_write(MUFS_BITMAP_BLOCK, block_map, MUFS_BLOCK_SIZE);
-            blk_write(MUFS_INODE_BLOCK, inode_table, sizeof(inode_table));
-            blk_write(MUFS_DIR_BLOCK, dir_table, MUFS_BLOCK_SIZE);
-            jh[0] = 0;
-            blk_write(MUFS_JH_BLOCK, jh, sizeof(jh));
-            serial_write("[mufs] replayed metadata journal\n");
-        }
+    super_offset = 0;
+    if (part_is_partitioned()) {
+        /* Only our exact 16 MiB appliance has an MBR, a dedicated label,
+         * no partitions and a second-sector superblock. */
+        uint8_t sector[512];
+        if (part_count() || ata_sector_count() != 32768 ||
+            ata_read_bytes(0,sector,512) != 512 ||
+            memcmp(sector+416,"MuOS-IDE-v1",12) != 0) return;
+        for (int i = 446; i < 510; ++i) if (sector[i]) return;
+        super_offset = 512;
     }
-
-    if (ata_read_bytes(MUFS_SB_BLOCK * MUFS_BLOCK_SIZE, &sb, sizeof(sb)) ==
+    if (ata_read_bytes(super_offset, &sb, sizeof(sb)) ==
             (int)sizeof(sb) &&
         memcmp(sb.magic, MUFS_MAGIC, 4) == 0 &&
         sb.version == MUFS_VERSION &&
@@ -1004,7 +995,9 @@ void fs_persist_mount(void) {
         sb.data_start == MUFS_DATA_BLOCK &&
         sb.inode_count == FS_MAX_FILES && sb.dir_count == FS_MAX_DIRS) {
 
+        if (super_offset && sb.total_blocks != MUFS_TOTAL_BLOCKS) return;
         disk_blocks = sb.total_blocks;
+        if (!replay_metadata(sb.generation)) return;
         if (ata_read_bytes(MUFS_BITMAP_BLOCK * MUFS_BLOCK_SIZE, block_map,
                            MUFS_BLOCK_SIZE) != (int)MUFS_BLOCK_SIZE) return;
         if (ata_read_bytes(MUFS_INODE_BLOCK * MUFS_BLOCK_SIZE, inode_table,
@@ -1012,6 +1005,7 @@ void fs_persist_mount(void) {
         if (ata_read_bytes(MUFS_DIR_BLOCK * MUFS_BLOCK_SIZE, dir_table,
                            MUFS_BLOCK_SIZE) != (int)MUFS_BLOCK_SIZE) return;
 
+        for (uint32_t i = 0; i < MUFS_DATA_BLOCK; ++i) if (!blk_used(i)) return;
         for (int i = 0; i < FS_MAX_FILES; i++) {
             const mufs_inode_t* ino =
                 (const mufs_inode_t*)(inode_table + (uint32_t)i * MUFS_INODE_SIZE);
@@ -1021,7 +1015,7 @@ void fs_persist_mount(void) {
             files[i].used    = (ino->flags & 1u) ? 1u : 0u;
             files[i].deleted = (ino->flags & 2u) ? 1u : 0u;
             files[i].size    = ino->size;
-            if (files[i].size > FS_MAX_SIZE) files[i].size = FS_MAX_SIZE;
+            if (files[i].size > FS_MAX_SIZE) goto bad_volume;
             for (int b = 0; b < FS_DIRECT_BLOCKS; b++) files[i].blocks[b] = ino->blocks[b];
             files[i].indirect = ino->indirect;
             files[i].atime = ino->atime;
@@ -1037,15 +1031,23 @@ void fs_persist_mount(void) {
                 files[i].size = 0;
                 continue;
             }
-            if (!files[i].used || !files[i].size) continue;
+            if (!files[i].used) continue;
+            for (int b = 0; b < FS_DIRECT_BLOCKS; ++b) {
+                uint32_t block = files[i].blocks[b];
+                if (block && (block < MUFS_DATA_BLOCK || block >= disk_blocks ||
+                              !blk_used(block))) goto bad_volume;
+            }
+            uint32_t indirect = files[i].indirect;
+            if (indirect && (indirect < MUFS_DATA_BLOCK || indirect >= disk_blocks ||
+                             !blk_used(indirect))) goto bad_volume;
+            if (!files[i].size) continue;
             uint32_t need = (files[i].size + PAGE_SIZE - 1) & PAGE_MASK;
             void* buf = mm_alloc_pages(need / PAGE_SIZE);
             if (!buf) {
                 serial_write("[mufs] out of memory loading ");
                 serial_write(files[i].name);
                 serial_write("\n");
-                files[i].size = 0;
-                continue;
+                goto bad_volume;
             }
             memset(buf, 0, need);
             files[i].data = (char*)buf;
@@ -1057,7 +1059,9 @@ void fs_persist_mount(void) {
                 uint32_t start = lb * MUFS_BLOCK_SIZE;
                 uint32_t n = files[i].size - start;
                 if (n > MUFS_BLOCK_SIZE) n = MUFS_BLOCK_SIZE;
-                ata_read_bytes(blk * MUFS_BLOCK_SIZE, files[i].data + start, n);
+                if (blk < MUFS_DATA_BLOCK || blk >= disk_blocks || !blk_used(blk) ||
+                    ata_read_bytes(blk * MUFS_BLOCK_SIZE, files[i].data + start, n) != (int)n)
+                    goto bad_volume;
             }
         }
         for (int i = 0; i < FS_MAX_DIRS; i++) {
@@ -1072,16 +1076,12 @@ void fs_persist_mount(void) {
         }
         persist_gen = sb.generation;
         persist_active = true;
-        return;
     }
-
-    /* A partitioned disk belongs to FAT32/ext2, not to whole-disk MuFS:
-     * never format it, just stay memory-only. */
-    if (part_is_partitioned()) return;
-
-    if (cap < MUFS_DATA_BLOCK + 16) return;   /* disk too small: memory-only */
-    disk_blocks = cap;
-    format_mufs();
+    return;
+bad_volume:
+    fs_init();
+    disk_blocks = 0;
+    serial_write("[mufs] invalid or unreadable volume, using RAM\n");
 }
 
 int fs_sync(void) {

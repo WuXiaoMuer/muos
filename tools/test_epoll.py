@@ -24,6 +24,7 @@ def main():
     sh = Shell(args, log, 4490)
     try:
         sh.start()
+        sh.selftest()
         sh.run_checked("run epoll")
     finally:
         sh.close()

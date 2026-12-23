@@ -7,6 +7,7 @@ then drives the shell over QMP (keyboard IRQ1), exercises the PIT tick
 """
 import os
 import sys
+from make_mufs import write_volume
 from qmp_shell import Shell, qemu_path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,7 +20,7 @@ def main():
     if os.path.exists(DISK):
         os.remove(DISK)
     with open(DISK, "wb") as f:
-        f.truncate(16 * 1024 * 1024)
+        write_volume(f)
 
     log = os.path.join(BUILD, "ioapic.log")
     args = [qemu_path(), "-kernel", KERNEL,
@@ -32,6 +33,7 @@ def main():
     sh = Shell(args, log, 4488)
     try:
         sh.start()
+        sh.selftest()
         sh.run_checked("cpus")
         sh.run_checked("run net")
         sh.run_checked("run fsata")

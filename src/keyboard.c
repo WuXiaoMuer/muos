@@ -6,6 +6,9 @@
 #include "mouse.h"
 #include "proc.h"
 
+static volatile bool_t seen;
+bool_t keyboard_seen(void) { return seen; }
+
 /* Keyboard state tracking */
 static bool_t lshift   = false;
 static bool_t rshift   = false;
@@ -86,7 +89,7 @@ static void kbd_buf_put(char c) {
 
 /* Inject a character from another input device (USB HID keyboard). */
 void keyboard_push_char(char c) {
-    if (c == '\b' || c == '\t' || c == '\n' || c >= 0x20) {
+    if (c != 0 && (uint8_t)c <= KEY_F12) {
         uint32_t flags = kbd_lock();
         kbd_buf_put(c);
         kbd_unlock(flags);
@@ -98,6 +101,7 @@ static void kbd_process_scancode(uint8_t scancode) {
     /* Critical section so the ring-buffer indices cannot be torn
      * by a concurrent read on the other path. Restores IF on exit. */
     uint32_t flags = kbd_lock();
+    if (scancode && scancode < 0x80) seen = true;
     if (scancode == 0xE0) {
         extended = true;
         kbd_unlock(flags);
@@ -176,7 +180,7 @@ static void kbd_process_scancode(uint8_t scancode) {
 static void kbd_irq_handler(registers_t* regs) {
     (void)regs;   /* irq.c sends the EOI after the handler returns */
 
-    while (inb(KEYBOARD_STATUS_PORT) & 0x01) {
+    for (int i = 0; i < 64 && (inb(KEYBOARD_STATUS_PORT) & 1); ++i) {
         uint8_t s = inb(KEYBOARD_STATUS_PORT);
         uint8_t data = inb(KEYBOARD_DATA_PORT);
         if (s & 0x20) {
@@ -188,6 +192,7 @@ static void kbd_irq_handler(registers_t* regs) {
 }
 
 void keyboard_init(void) {
+    seen = false;
     lshift = false; rshift = false;
     lctrl  = false; rctrl  = false;
     lalt   = false; ralt   = false;
@@ -197,7 +202,7 @@ void keyboard_init(void) {
     kbd_tail  = 0;
 
     /* Drain any stale data */
-    while (inb(KEYBOARD_STATUS_PORT) & 0x01) {
+    for (int i = 0; i < 64 && (inb(KEYBOARD_STATUS_PORT) & 1); ++i) {
         inb(KEYBOARD_DATA_PORT);
     }
 

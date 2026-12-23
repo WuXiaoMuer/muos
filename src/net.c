@@ -2748,6 +2748,29 @@ bool_t net_init(void) {
         }
     }
 
+    if (dhcp_run()) {
+        serial_write("[net] DHCP configured\n");
+    } else {
+        serial_write("[net] DHCP unavailable, using static 10.0.2.15\n");
+    }
+    serial_write("[net] ");
+    serial_write(net_driver_name());
+    serial_write(" initialized\n");
+    return true;
+}
+
+void net_selftest(void) {
+    if (!present) return;
+    /* Synthetic TCP packets use loopback ports in the shared socket table.
+     * Only exercise an idle stack, with timer and NIC IRQs masked. */
+    uint32_t flags;
+    __asm__ volatile ("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    for (int i = 0; i < NET_FD_MAX - NET_FD_BASE; ++i) {
+        if (socks[i].used) {
+            serial_write("[net] self-test skipped, sockets busy\n");
+            goto done;
+        }
+    }
     if (tcp_reorder_selftest())
         serial_write("[net] TCP-REORDER-OK\n");
     else
@@ -2778,15 +2801,8 @@ bool_t net_init(void) {
     else
         serial_write("[net] TCP-TS-BAD\n");
 
-    if (dhcp_run()) {
-        serial_write("[net] DHCP configured\n");
-    } else {
-        serial_write("[net] DHCP unavailable, using static 10.0.2.15\n");
-    }
-    serial_write("[net] ");
-    serial_write(net_driver_name());
-    serial_write(" initialized\n");
-    return true;
+done:
+    __asm__ volatile ("pushl %0; popfl" :: "r"(flags) : "memory");
 }
 
 bool_t net_present(void) { return present; }

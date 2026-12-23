@@ -91,6 +91,8 @@ static int ata_write_sector(uint32_t lba, const void* in) {
 
     /* Flush the drive's write cache before reporting success. */
     for (int i = 0; i < 4; i++) (void)inb(ATA_CTRL);
+    rc = ata_wait(0);
+    if (rc) return rc;
     outb(ATA_CMD, 0xE7);                    /* CACHE FLUSH */
     return ata_wait(0);
 }
@@ -154,7 +156,7 @@ int ata_read_bytes(uint32_t offset, void* buf, uint32_t count) {
     if (count == 0) return 0;
     if (count > 0xFFFFFFFFu - offset) return -22;
     uint32_t end = offset + count;
-    if (end > sectors * ATA_SECTOR_SIZE) return -22;
+    if ((end - 1) / ATA_SECTOR_SIZE >= sectors) return -22;
 
     uint8_t sec[ATA_SECTOR_SIZE];
     uint32_t done = 0;
@@ -177,7 +179,7 @@ int ata_write_bytes(uint32_t offset, const void* buf, uint32_t count) {
     if (count == 0) return 0;
     if (count > 0xFFFFFFFFu - offset) return -22;
     uint32_t end = offset + count;
-    if (end > sectors * ATA_SECTOR_SIZE) return -22;
+    if ((end - 1) / ATA_SECTOR_SIZE >= sectors) return -22;
 
     uint8_t sec[ATA_SECTOR_SIZE];
     uint32_t done = 0;
