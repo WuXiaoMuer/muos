@@ -77,9 +77,9 @@ void logo_show(void) {
 
     logo_print_3d(LOGO_Y, LOGO_X);
 
-    text_centered(13, "MuOS " MUOS_VERSION "  -  x86 32-bit Microkernel", VGA_YELLOW);
-    text_centered(14, "Ring3 + Linux i386 ABI", VGA_LIGHT_CYAN);
-    text_centered(19, "Type 'help' for commands, 'desktop' for the GUI.", VGA_LIGHT_GREY);
+    text_centered(13, "MuOS " MUOS_VERSION "  -  x86 desktop system", VGA_YELLOW);
+    text_centered(14, "Compact 32-bit workspace", VGA_LIGHT_CYAN);
+    text_centered(19, "Type 'help' for commands, 'desktop' for the workspace.", VGA_LIGHT_GREY);
     text_centered(20, "Tab completes commands  |  help <cmd> shows details", VGA_DARK_GREY);
 
     vga_setcolor(vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));

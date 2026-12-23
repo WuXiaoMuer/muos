@@ -1,9 +1,8 @@
-/* gui.c - pixel-level desktop prototype on the VBE framebuffer.
+/* gui.c - lightweight framebuffer desktop.
  *
- * Draws a gradient desktop, two windows and a taskbar with the 8x8 font, then
- * tracks the PS/2 mouse with a save/restore cursor. ESC (or q) restores the
- * 80x25 text screen. This is a visual prototype, not a window manager: there
- * is no per-window framebuffer, clipping stack or widget toolkit.
+ * This path is intentionally small, but it still presents a considered desktop
+ * with consistent spacing, depth and restrained copy before handing off to the
+ * full window manager.
  */
 #include "gui.h"
 #include "fb.h"
@@ -42,59 +41,61 @@ static uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 static void draw_desktop(uint32_t w, uint32_t h) {
-    /* Vertical gradient, 4 scanlines per step to keep it cheap. */
-    for (uint32_t y = 0; y < h; y += 4) {
-        uint32_t t = y * 255 / h;
-        uint32_t c = rgb(12 + t / 6, 24 + t / 3, 70 + t / 2);
-        fb_fill_rect(0, (int)y, (int)w, 4, c);
+    /* Deep blue gradient with a low-contrast horizon and a cool upper wash. */
+    for (uint32_t y = 0; y < h; y += 3) {
+        uint32_t t = y * 255 / (h ? h : 1);
+        uint32_t c = rgb(15 + t / 8, 25 + t / 4, 62 + t / 2);
+        fb_fill_rect(0, (int)y, (int)w, 3, c);
     }
+    uint32_t horizon = h * 64 / 100;
+    fb_fill_rect(0, (int)horizon, (int)w, 1, rgb(76, 106, 150));
+    fb_fill_rect(0, (int)horizon + 1, (int)w, 1, rgb(25, 44, 74));
+    fb_fill_rect(0, 24, (int)w, 1, rgb(78, 124, 184));
 }
 
 static void draw_window(int x, int y, int w, int h, const char* title,
                         uint32_t accent) {
-    fb_fill_rect(x + 4, y + 4, w, h, rgb(8, 10, 20));          /* shadow */
-    fb_fill_rect(x, y, w, h, rgb(236, 240, 248));              /* body */
-    fb_fill_rect(x, y, w, 20, accent);                         /* title bar */
-    fb_fill_rect(x, y, w, 1, rgb(255, 255, 255));              /* top edge */
-    fb_fill_rect(x, y + h - 1, w, 1, rgb(40, 60, 90));         /* bottom edge */
-    fb_text(x + 6, y + 6, title, rgb(255, 255, 255), accent);
-    /* Close button at the right of the title bar. */
-    fb_fill_rect(x + w - 18, y + 4, 14, 12, rgb(210, 60, 60));
-    fb_text(x + w - 15, y + 6, "x", rgb(255, 255, 255), rgb(210, 60, 60));
+    fb_fill_rect(x + 8, y + 8, w, h, rgb(8, 10, 18));          /* outer shadow */
+    fb_fill_rect(x + 4, y + 4, w, h, rgb(14, 17, 28));         /* soft shadow */
+    fb_fill_rect(x, y, w, h, rgb(225, 232, 242));              /* body */
+    fb_fill_rect(x, y, w, 22, accent);                         /* title bar */
+    fb_fill_rect(x, y, w, 1, rgb(165, 211, 250));              /* top edge */
+    fb_fill_rect(x, y + 22, w, 1, rgb(186, 198, 214));         /* divider */
+    fb_fill_rect(x, y + h - 1, w, 1, rgb(61, 78, 104));        /* bottom edge */
+    fb_text(x + 10, y + 7, title, rgb(255, 255, 255), accent);
 }
 
 static void draw_scene(uint32_t w, uint32_t h) {
     draw_desktop(w, h);
 
     /* Top status strip. */
-    fb_fill_rect(0, 0, (int)w, 24, rgb(20, 28, 48));
-    fb_text(8, 8, "MuOS Pixel Desktop - move the mouse, ESC or q to exit",
-            rgb(180, 220, 255), rgb(20, 28, 48));
+    fb_fill_rect(0, 0, (int)w, 24, rgb(16, 23, 38));
+    fb_text(12, 8, "MuOS", rgb(243, 248, 255), rgb(16, 23, 38));
+    fb_text(60, 8, "Workspace", rgb(161, 188, 218), rgb(16, 23, 38));
+    fb_text((int)w - 144, 8, "ESC  Return", rgb(141, 168, 198), rgb(16, 23, 38));
 
-    draw_window(48, 60, 430, 250, "terminal", rgb(30, 90, 170));
-    fb_text(60, 96, "muos> run net", rgb(30, 90, 30), rgb(236, 240, 248));
-    fb_text(60, 112, "PING-OK  UDP-OK  NET-OK", rgb(20, 70, 20), rgb(236, 240, 248));
-    fb_text(60, 136, "muos> run tcp", rgb(30, 90, 30), rgb(236, 240, 248));
-    fb_text(60, 152, "TCP-OK", rgb(20, 70, 20), rgb(236, 240, 248));
-    fb_text(60, 184, "This window is drawn with pixels,", rgb(60, 60, 60),
-            rgb(236, 240, 248));
-    fb_text(60, 200, "not by writing VGA text cells.", rgb(60, 60, 60),
-            rgb(236, 240, 248));
+    draw_window(48, 60, 430, 250, "Workspace", rgb(30, 90, 170));
+    fb_text(60, 96, "MuOS desktop session", rgb(36, 52, 72), rgb(225, 232, 242));
+    fb_text(60, 120, "Display: VBE framebuffer", rgb(36, 52, 72), rgb(225, 232, 242));
+    fb_text(60, 144, "Pointer: PS/2 mouse", rgb(36, 52, 72), rgb(225, 232, 242));
+    fb_text(60, 176, "ESC returns to the shell.", rgb(60, 60, 60),
+            rgb(225, 232, 242));
 
-    draw_window(520, 96, 240, 180, "system", rgb(150, 70, 30));
-    fb_text(534, 128, "framebuffer:", rgb(60, 60, 60), rgb(236, 240, 248));
-    fb_text(534, 144, "VBE linear mode", rgb(20, 70, 20), rgb(236, 240, 248));
-    fb_text(534, 168, "font: 8x8 bitmap", rgb(60, 60, 60), rgb(236, 240, 248));
-    fb_text(534, 184, "cursor: PS/2 mouse", rgb(60, 60, 60), rgb(236, 240, 248));
-    fb_text(534, 208, "ISO boot only", rgb(160, 60, 30), rgb(236, 240, 248));
+    draw_window(520, 96, 240, 180, "System", rgb(150, 70, 30));
+    fb_text(534, 128, "Display mode", rgb(60, 60, 60), rgb(225, 232, 242));
+    fb_text(534, 144, "VBE framebuffer", rgb(20, 70, 20), rgb(225, 232, 242));
+    fb_text(534, 168, "Pointer", rgb(60, 60, 60), rgb(225, 232, 242));
+    fb_text(534, 184, "PS/2 mouse", rgb(60, 60, 60), rgb(225, 232, 242));
+    fb_text(534, 208, "Session active", rgb(36, 104, 75), rgb(225, 232, 242));
 
     /* Taskbar. */
-    fb_fill_rect(0, (int)h - 34, (int)w, 34, rgb(24, 34, 56));
-    fb_fill_rect(0, (int)h - 34, (int)w, 1, rgb(90, 120, 180));
-    fb_fill_rect(8, (int)h - 28, 68, 22, rgb(40, 110, 180));
-    fb_text(16, (int)h - 21, "MuOS", rgb(255, 255, 255), rgb(40, 110, 180));
-    fb_text(92, (int)h - 21, "pixel UI prototype", rgb(160, 190, 230),
-            rgb(24, 34, 56));
+    fb_fill_rect(0, (int)h - 34, (int)w, 34, rgb(14, 19, 28));
+    fb_fill_rect(0, (int)h - 34, (int)w, 1, rgb(91, 137, 190));
+    fb_fill_rect(10, (int)h - 28, 68, 22, rgb(36, 86, 156));
+    fb_fill_rect(10, (int)h - 28, 68, 1, rgb(105, 171, 237));
+    fb_text(22, (int)h - 21, "MuOS", rgb(255, 255, 255), rgb(36, 86, 156));
+    fb_text(94, (int)h - 21, "Workspace", rgb(160, 185, 215),
+            rgb(14, 19, 28));
 }
 
 static void cursor_restore(void) {

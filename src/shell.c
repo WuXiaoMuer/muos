@@ -116,8 +116,8 @@ static const cmd_doc_t cmd_docs[] = {
     {"swaptest","","","","evict and fault a page back in",G_DISK},
     {"swapstress","","","","evict/fault 600 pages (stress)",G_DISK},
     /* graphics */
-    {"desktop","gui","","","text-mode desktop (windows, menu, calc)",G_GFX},
-    {"pixel","","","","compositing WM (VBE, ISO boot only)",G_GFX},
+    {"desktop","gui","","","open the text workspace",G_GFX},
+    {"pixel","","","","open the framebuffer workspace",G_GFX},
     {NULL,NULL,NULL,NULL,NULL,0}
 };
 

@@ -1,4 +1,4 @@
-/* win7.c - MuOS v1.3 Desktop (Windows 7 style text-mode GUI)
+/* win7.c - MuOS text desktop
  *
  * Layout: row 0 = title bar, rows 1..23 = desktop, row 24 = taskbar.
  * Windows are drawn in z-order (active window last), then taskbar, then
@@ -99,7 +99,7 @@ static void ftn(int x, int y, int max, const char* s, uint8_t c) {
 /* ── Win7 colors ───────────────────────────────────── */
 #define CLR_TASKBAR  vga_entry_color(VGA_WHITE, VGA_BLUE)
 #define CLR_DESKTOP  vga_entry_color(VGA_LIGHT_GREY, VGA_DARK_GREY)
-#define CLR_START    vga_entry_color(VGA_WHITE, VGA_CYAN)
+#define CLR_START    vga_entry_color(VGA_WHITE, VGA_BLUE)
 #define CLR_TRAY     vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY)
 
 static int append_int(char* b, int p, int v) {
@@ -190,21 +190,21 @@ static void draw_desktop(void) {
         fd(y, 0, SCR_W - 1, CLR_DESKTOP, ' ');
 
     fd(0, 0, SCR_W - 1, CLR_TASKBAR, ' ');
-    ft(3, 0, "MuOS " MUOS_VERSION "  -  x86 Microkernel Desktop", CLR_TASKBAR);
+    ft(3, 0, "MuOS " MUOS_VERSION "  Workspace", CLR_TASKBAR);
 
     /* Desktop icons live left of the initial windows. Start at row 14:
      * the Terminal window's bottom shadow occupies row 13. */
     uint8_t ic = vga_entry_color(VGA_WHITE, VGA_DARK_GREY);
     ft(2, 14, "[1] Computer",   ic);
     ft(2, 15, "[2] Terminal",   vga_entry_color(VGA_YELLOW, VGA_DARK_GREY));
-    ft(2, 16, "[3] Editor",     vga_entry_color(VGA_LIGHT_GREEN, VGA_DARK_GREY));
+    ft(2, 16, "[3] Notes",      vga_entry_color(VGA_LIGHT_GREEN, VGA_DARK_GREY));
     ft(2, 17, "[4] Memory",     vga_entry_color(VGA_LIGHT_CYAN, VGA_DARK_GREY));
     ft(2, 18, "[5] Tasks",      vga_entry_color(VGA_LIGHT_MAGENTA, VGA_DARK_GREY));
     ft(2, 19, "[6] Calculator", vga_entry_color(VGA_LIGHT_RED, VGA_DARK_GREY));
     ft(2, 20, "[7] About",      vga_entry_color(VGA_WHITE, VGA_DARK_GREY));
 
     ft(2, 21, "MuOS " MUOS_VERSION, vga_entry_color(VGA_LIGHT_BLUE, VGA_DARK_GREY));
-    ft(2, 22, "F1-F7 windows | ESC shell", vga_entry_color(VGA_LIGHT_GREY, VGA_DARK_GREY));
+    ft(2, 22, "F1-F7 windows | SPACE menu", vga_entry_color(VGA_LIGHT_GREY, VGA_DARK_GREY));
 }
 
 /* ═══════════════════ Window frame ═══════════════════ */
@@ -271,7 +271,7 @@ static void draw_content(Win* w) {
           uint32_t fr_mb  = mm_get_free_pages() * 4 / 1024;
           uint32_t us_mb  = tot_mb - fr_mb;
           char b[16];
-          ft(wx + 2, wy + 1, "=== System Information ===", vga_entry_color(VGA_GREEN, VGA_BLACK));
+          ft(wx + 2, wy + 1, "=== System overview ===", vga_entry_color(VGA_GREEN, VGA_BLACK));
           ft(wx + 2, wy + 2, "OS:     MuOS " MUOS_VERSION, vga_entry_color(VGA_GREEN, VGA_BLACK));
           ft(wx + 2, wy + 3, "Arch:   x86 32-bit", vga_entry_color(VGA_GREEN, VGA_BLACK));
           ft(wx + 2, wy + 4, "RAM:    ", vga_entry_color(VGA_GREEN, VGA_BLACK));
@@ -321,7 +321,7 @@ static void draw_content(Win* w) {
         } break;
 
     case 4: /* Help */
-        ft(wx + 2, wy + 1, "    MuOS " MUOS_VERSION " Help", vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY));
+        ft(wx + 2, wy + 1, "    MuOS " MUOS_VERSION " Controls", vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY));
         ft(wx + 2, wy + 2, "Mouse   Click / drag / X", vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY));
         ft(wx + 2, wy + 3, "TAB     Switch window", vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY));
         ft(wx + 2, wy + 4, "W/S     Minimize/Restore", vga_entry_color(VGA_BLACK, VGA_LIGHT_GREY));
@@ -367,7 +367,7 @@ static void draw_content(Win* w) {
     }
 
     case 7: /* File Browser */
-        ft(wx + 2, wy + 1, "=== File Browser ===", vga_entry_color(VGA_YELLOW, VGA_BLACK));
+        ft(wx + 2, wy + 1, "=== Files ===", vga_entry_color(VGA_YELLOW, VGA_BLACK));
         { int n = fs_count();
           char b[8]; u32_to_dec(b, n);
           ft(wx + 2, wy + 2, "Files: ", vga_entry_color(VGA_LIGHT_GREY, VGA_BLACK));
@@ -403,15 +403,15 @@ static void draw_start_menu(void) {
     }
 
     fd(sy, sx + 1, sx + sw - 2, vga_entry_color(VGA_WHITE, VGA_BLUE), ' ');
-    ft(sx + 1, sy, "  MuOS " MUOS_VERSION "  -  User", vga_entry_color(VGA_WHITE, VGA_BLUE));
+    ft(sx + 1, sy, "  MuOS " MUOS_VERSION "  Workspace", vga_entry_color(VGA_WHITE, VGA_BLUE));
 
     const char* items[] = {
-        "  > Terminal",
-        "  > Text Editor",
-        "  > Calculator",
-        "  > File Browser",
-        "  > System Info",
-        "  > Exit Desktop"
+        "  Terminal",
+        "  Text Editor",
+        "  Calculator",
+        "  File Browser",
+        "  System Info",
+        "  Exit Desktop"
     };
     for (int i = 0; i < 6; i++) {
         uint8_t c = (i == start_sel) ? hc : mc;

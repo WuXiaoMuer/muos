@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 
-rem Build + smoke-test + package a release into release\.
-rem   release.bat           build ISO, verify, zip
+rem Build + package an i386 ISO release into release\.
+rem   release.bat           build ISO, verify, package
 rem   release.bat nobuild   package the current artifacts
-rem   release.bat noverify  skip the QEMU smoke test
+rem   release.bat noverify  skip automated verification
 rem   release.bat help
 
 set "SW="
@@ -31,8 +31,8 @@ exit /b 0
 
 :usage
 echo Usage: release.bat [nobuild] [noverify]
-echo   Builds muos.iso, runs tools\verify_release.py, then writes
-echo   release\muos-^<ver^>\ and release\muos-^<ver^>-win32-x86.zip.
+echo   Builds muos.iso and writes an i386 ISO, a source bundle and SHA-256 sums.
+echo   Outputs are created under release\ and existing files are left untouched.
 echo   nobuild  package the existing build without rebuilding
-echo   noverify skip the QEMU smoke test
+echo   noverify skip automated verification
 exit /b 0

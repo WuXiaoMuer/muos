@@ -10,7 +10,13 @@
 多任务地基 + mmap          Ring3 用户态             基础 POSIX 语义           fork/execve              (busybox/hello)
 ```
 
-## 当前进度快照(2026-10-31)
+## 当前进度快照(2026-12-23)
+
+- 当前发布版本 **v1.4** 聚焦桌面界面收整、仓库首页与安装说明、版本化 i386 发布包和 SHA-256 校验文件。此轮没有运行自动化测试。
+- 当前可交付架构仍为 **32 位 x86**。ISO 是 BIOS/El Torito 启动镜像，不含硬盘安装器。x86_64、AArch64 与 RISC-V 仍为规划目标。
+- `sdk/include/muos_ai.h` 提供应用层 provider contract。尚无系统服务、provider、模型运行时或网络传输实现。
+
+以下 v1.3 进度细节是 **2026-10-31 的历史快照**，不代表 v1.4 自动化测试已运行。
 
 - 版本 **v1.3**:Shell 帮助改为分组命令表(35 条命令 + 3 个别名,`help <cmd>` 详情、Tab 补全命令与 `run` 模式、未知命令提示);启动/`logo` 界面为带边框、竖向渐变与右下投影的立体 MuOS 字标;桌面命令统一为 `desktop`(`gui` 别名);ext2 增加创建/覆盖写入;新增 `run.bat` 模式化启动与 `release.bat`/`release.ps1`(构建 → 冒烟 → `release/muos-<ver>` 与 zip)。
 
@@ -75,7 +81,7 @@
 - [x] socket ABI:i386 `socket(359)/bind(361)/connect(362)/listen(363)/accept4(364)/sendto(369)/recvfrom(371)/shutdown(373,SHUT_RD/SHUT_WR/SHUT_RDWR 半关闭)/getsockname(367)/getpeername(368)` + `socketcall(102)` + **`socketpair(360,AF_UNIX 内核内成对队列,8KB 环形缓冲)`、`sendmsg/recvmsg(iovec 聚合/散射)`、`getsockopt/setsockopt(SO_TYPE/SO_ERROR/SO_RCVBUF/SO_SNDBUF/TCP_NODELAY)`**;fd 16–23 映射到 8 个 socket 槽,`poll/select` 支持 socket 数据/空间/EOF-HUP 就绪,`fcntl(F_SETFL,O_NONBLOCK)` 让 recv/accept/TCP send 直接返回 EAGAIN、非阻塞 connect 返回 EINPROGRESS 并由 poll(POLLOUT) 报告完成;AF_UNIX 8KB 环满时 send 阻塞,对端 recv 后由内核补发并唤醒
 - [x] TCP(SOCK_STREAM):SYN/SYN-ACK/ACK、PSH 数据、FIN/ACK,127.0.0.1 回环 + 内核 port 7 echo;8 段发送队列 + 队列头 RTO 指数退避(最多 5 次)、ACK 逐段退休、慢开始 + 整数 **CUBIC 拥塞避免**(C=0.4、beta=0.7,`cubic_k=100*cbrt(0.75*W_max/MSS)` ticks,目标窗口按 `dt³/2500` milli-MSS 计算);接收端 4 段乱序队列(按 `rcv_nxt` 连续推进)、对端窗口跟踪与 **WS 窗口缩放协商**(SYN/SYN-ACK 带 shift=4,按对端 shift 放大 `snd_wnd`);**快速重传**:连续 3 个重复 ACK 立即重传队头、按 CUBIC beta 收缩(`ssthresh=0.7*cwnd`)、`cwnd=ssthresh+3*MSS` 进入快速恢复,完整 ACK 后退出并回落到 `ssthresh`;`accept` 在无待完成连接时阻塞(由握手完成事件唤醒,`run baccept` 实测);启动自检 `TCP-REORDER-OK`/`TCP-WSCALE-OK`/`TCP-FASTRETX-OK`/`TCP-CUBIC-OK`;`getsockname/getpeername` 返回真实四元组;`run tcp` 实测双连接回显、真实 socket 名、`listen/accept` 自连接(`TCP-OK`/`ACCEPT-OK`)与 `socketpair`/`getsockopt`/`sendmsg·recvmsg`(`pair-ok`)、2KB 大块收发(`big-ok`),以及 `shutdown(SHUT_WR)` 半关闭后对端在排空缓冲后 `recv` 返回 0(`shutdown-ok`);**SACK/时间戳**:SYN 协商 MSS/SACK-permitted/TS/WS,ACK 携带 SACK 块(最多 2 段),发送队列按 `sacked` 标记,快速重传与 RTO 跳过已收段;时间戳回显 `TSecr`;自检 `TCP-SACK-OK`/`TCP-TS-OK`
 - [x] VBE 线性帧缓冲:ISO 引导(`boot_cd.s`)用 INT 10h 4F00/4F01/4F02 设置 800×600×32(回退 1024×768×32 / 800×600×24/16),描述符写 0x6F00;内核 `fb.c` 恒等映射显存并把 80×25 影子文本网格用 8×8 字模渲染;`-kernel` 路径仍为 VGA 文本模式
-- [x] 像素窗口管理器(`pixel`,ISO/VBE):4 个窗口(Terminal/System/Editor/Widgets),每窗口 32-bit 后备缓冲 + 合成器 + 全屏双缓冲(`fb_blit32`);鼠标拖动标题栏/关闭/聚焦置顶,文本窗口可拖动滚动条,Widgets 提供按钮(Say Hello/Clear Log)、单行输入框(回车发送到 Terminal)、可点击选择/滚动的列表控件与 Menu 下拉菜单(2 倍字号标题);绘制使用 8 级裁剪栈(列表视口、菜单弹层、任务栏文本均受限);键盘输入到焦点窗口,任务栏与 8×16 文字(8×8 字模纵向 2 倍);ESC 返回文本 shell;`tools/test_wm.py` 用 QMP 相对鼠标点击列表行并校验高亮像素,再打开菜单并选择菜单项校验弹层像素
+- [x] 像素窗口管理器(`pixel`,ISO/VBE):4 个窗口(Activity/System/Editor/Workspace),每窗口 32-bit 后备缓冲 + 合成器 + 全屏双缓冲(`fb_blit32`);鼠标拖动标题栏/关闭/聚焦置顶,文本窗口可拖动滚动条,Workspace 提供消息输入、追加与清除活动记录、可选择/滚动的列表控件和下拉菜单;绘制使用 8 级裁剪栈(列表视口、菜单弹层、任务栏文本均受限);键盘输入到焦点窗口,任务栏与 8×16 文字(8×8 字模纵向 2 倍);ESC 返回文本 shell;`tools/test_wm.py` 是此前的验证脚本,本次 v1.4 未运行
 - [x] 其他网卡:新增 **virtio-net**(现代 virtio 1.0 PCI:解析厂商 capability 取 common/notify/device 配置区,BAR 映射 uncached,协商 `VIRTIO_F_VERSION_1`+MAC,分离的 desc/avail/used 队列,RX 回收与 TX used-ring 同步,12 字节 `virtio_net_hdr`);初始化回退链 RTL8139 → E1000 → virtio,`tools/test_virtio.py` 在 `model=virtio-net-pci` 下验证 `NET-OK`/`TCP-OK`/`BACC-OK`
 - [x] 更多字体尺寸:文本窗口首行标题用 3 倍字号(24px 高,8×8 字模 ×3)绘制,正文保持 8×16;菜单标题 2 倍;`tools/test_wm.py` 统计 System 窗口标题区近白像素(`system heading 3x`)
 

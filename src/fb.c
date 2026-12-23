@@ -78,16 +78,23 @@ uint32_t fb_get_pixel(int x, int y) {
 void fb_fill_rect(int x, int y, int w, int h, uint32_t rgb) {
     if (!active || w <= 0 || h <= 0 || x >= (int)info.width || y >= (int)info.height)
         return;
-    uint32_t x0 = x < 0 ? 0 : (uint32_t)x;
-    uint32_t y0 = y < 0 ? 0 : (uint32_t)y;
-    uint32_t w0 = (uint32_t)(x + w) > info.width ? info.width - x0 : (uint32_t)w;
-    uint32_t h0 = (uint32_t)(y + h) > info.height ? info.height - y0 : (uint32_t)h;
+    int x0i = x < 0 ? 0 : x;
+    int y0i = y < 0 ? 0 : y;
+    int x1i = x + w;
+    int y1i = y + h;
+    if (x1i > (int)info.width) x1i = (int)info.width;
+    if (y1i > (int)info.height) y1i = (int)info.height;
+    if (x1i <= x0i || y1i <= y0i) return;
+    uint32_t x0 = (uint32_t)x0i;
+    uint32_t y0 = (uint32_t)y0i;
+    uint32_t w0 = (uint32_t)(x1i - x0i);
+    uint32_t h0 = (uint32_t)(y1i - y0i);
     fill_rect(x0, y0, w0, h0, rgb);
 }
 
 uint32_t fb_palette(uint8_t index) { return palette[index & 0x0F]; }
 
-/* 8x8 text at arbitrary pixel coordinates (used by the GUI prototype). */
+/* 8x8 text at arbitrary pixel coordinates (used by the graphical desktop). */
 void fb_text(int x, int y, const char* s, uint32_t fg, uint32_t bg) {
     if (!active) return;
     for (; *s; s++, x += 8) {

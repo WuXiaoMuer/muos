@@ -30,7 +30,7 @@
 #define GLYPH_W   8
 #define GLYPH_H   16
 
-/* Widgets window geometry (body-local pixels). */
+/* Workspace window geometry (body-local pixels). */
 #define W_BTN_X   10
 #define W_BTN_W   110
 #define W_BTN_H   22
@@ -118,6 +118,7 @@ static void body_render(int i);
 static int       order[WIN_COUNT];    /* z-order, last = top */
 static wm_window_t wins[WIN_COUNT];
 static uint16_t  saved_text[80 * 25];
+static int top_open_window(void);
 
 static uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
@@ -255,7 +256,7 @@ static void body_render_text(int i) {
             caret_line - 1 < win->scroll + rows &&
             cy + GLYPH_H < BODY_H) {
             buf_rect(b, BODY_W, BODY_H, 8 + caret_col * GLYPH_W, cy,
-                     GLYPH_W, GLYPH_H, rgb(120, 200, 120));
+                     2, GLYPH_H, rgb(120, 200, 120));
         }
     }
 
@@ -273,21 +274,32 @@ static void body_render_text(int i) {
 }
 
 static void draw_button(uint32_t* b, int x, int y, const char* label) {
-    buf_rect(b, BODY_W, BODY_H, x, y, W_BTN_W, W_BTN_H, rgb(42, 111, 219));
-    buf_rect(b, BODY_W, BODY_H, x, y, W_BTN_W, 2, rgb(96, 160, 240));
-    buf_rect(b, BODY_W, BODY_H, x, y + W_BTN_H - 2, W_BTN_W, 2, rgb(26, 70, 145));
+    buf_rect(b, BODY_W, BODY_H, x + 2, y + 3, W_BTN_W, W_BTN_H, rgb(8, 10, 15));
+    buf_rect(b, BODY_W, BODY_H, x, y, W_BTN_W, W_BTN_H, rgb(54, 122, 214));
+    buf_rect(b, BODY_W, BODY_H, x + 1, y + 1, W_BTN_W - 2, 2, rgb(116, 177, 239));
+    buf_rect(b, BODY_W, BODY_H, x + 1, y + W_BTN_H - 3, W_BTN_W - 2, 2, rgb(25, 65, 128));
     buf_text(b, BODY_W, BODY_H, x + 8, y + 3, label,
-             rgb(245, 248, 255), rgb(42, 111, 219));
+             rgb(248, 250, 255), rgb(54, 122, 214));
 }
 
 static const char* list_items[LIST_COUNT] = {
-    "Alpha", "Bravo", "Charlie", "Delta", "Echo",
-    "Foxtrot", "Golf", "Hotel", "India", "Juliet"
+    "Desktop", "Activity log", "System panel", "Text editor", "Calculator",
+    "File view", "Network", "Audio", "Input devices", "About MuOS"
 };
 
 static const char* menu_items[MENU_COUNT] = {
-    "Say Hello", "Clear Log", "About"
+    "Add message", "Clear log", "About MuOS"
 };
+
+static void append_widget_note(wm_window_t* win) {
+    if (!win || win->ilen <= 0) return;
+    log_append(&wins[0], win->input);
+    log_append(&wins[0], "\n");
+    win->ilen = 0;
+    win->input[0] = '\0';
+    wins[0].scroll = TEXT_MAX;
+    body_render(0);
+}
 
 static int menu_item_at(int bx, int by) {
     if (bx < MENU_X || bx >= MENU_X + MENU_W) return -1;
@@ -298,16 +310,16 @@ static int menu_item_at(int bx, int by) {
 
 static void draw_menu(wm_window_t* win, uint32_t* b) {
     buf_rect(b, BODY_W, BODY_H, MENU_X, MENU_Y, MENU_W, MENU_H,
-             rgb(42, 111, 219));
+             rgb(44, 105, 192));
     buf_rect(b, BODY_W, BODY_H, MENU_X, MENU_Y, MENU_W, 2,
-             rgb(96, 160, 240));
+             rgb(116, 177, 239));
     buf_text(b, BODY_W, BODY_H, MENU_X + 8, MENU_Y + 2, "Menu",
-             rgb(245, 248, 255), rgb(42, 111, 219));
+             rgb(245, 248, 255), rgb(44, 105, 192));
     if (!win->menu_open) return;
 
     clip_push(MENU_X, MENU_POP_Y, MENU_W, MENU_POP_H);
     buf_rect(b, BODY_W, BODY_H, MENU_X, MENU_POP_Y, MENU_W, MENU_POP_H,
-             rgb(84, 94, 112));
+             rgb(98, 110, 130));
     buf_rect(b, BODY_W, BODY_H, MENU_X + 1, MENU_POP_Y + 1, MENU_W - 2,
              MENU_POP_H - 2, rgb(28, 32, 42));
     buf_text_s(b, BODY_W, BODY_H, MENU_X + 8, MENU_POP_Y + 4, "Menu",
@@ -315,24 +327,22 @@ static void draw_menu(wm_window_t* win, uint32_t* b) {
     for (int r = 0; r < MENU_COUNT; r++) {
         int y = MENU_POP_Y + 24 + r * MENU_ITEM_H;
         buf_rect(b, BODY_W, BODY_H, MENU_X + 1, y, MENU_W - 2,
-                 MENU_ITEM_H - 1, rgb(38, 44, 58));
+                  MENU_ITEM_H - 1, (r == 0) ? rgb(41, 61, 88) : rgb(38, 44, 58));
         buf_text(b, BODY_W, BODY_H, MENU_X + 8, y + 2, menu_items[r],
-                 rgb(220, 228, 240), rgb(38, 44, 58));
+                  rgb(220, 228, 240), (r == 0) ? rgb(41, 61, 88) : rgb(38, 44, 58));
     }
     clip_pop();
 }
 
 static void menu_choose(wm_window_t* win, int mi) {
     if (mi == 0) {
-        log_append(&wins[0], "Hello from menu!\n");
-        wins[0].scroll = TEXT_MAX;
-        body_render(0);
+        append_widget_note(win);
     } else if (mi == 1) {
         wins[0].tlen = 0;
         wins[0].scroll = 0;
         body_render(0);
     } else {
-        log_append(&wins[0], "Menu: font scale + dropdown\n");
+        log_append(&wins[0], "MuOS " MUOS_VERSION "\nDesktop session.\n");
         wins[0].scroll = TEXT_MAX;
         body_render(0);
     }
@@ -375,6 +385,9 @@ static void draw_list(wm_window_t* win, uint32_t* b) {
         buf_text(b, BODY_W, BODY_H, LIST_X + 6, y + 2, list_items[idx],
                  idx == win->list_sel ? rgb(245, 248, 255) : rgb(200, 210, 225),
                  bg);
+        if (idx == win->list_sel)
+            buf_rect(b, BODY_W, BODY_H, LIST_X + 1, y, 2, LIST_ROW_H - 1,
+                     rgb(126, 188, 244));
     }
 
     if (LIST_COUNT > LIST_ROWS) {
@@ -417,20 +430,22 @@ static void list_scroll_drag(wm_window_t* win, int my) {
     win->list_scroll = (span - thumb_h) ? y * maxs / (span - thumb_h) : 0;
 }
 
-/* Widgets window: two buttons, an input box and a list control. */
+/* Workspace window: two actions, an input box and a list control. */
 static void body_render_widgets(int i) {
     wm_window_t* win = &wins[i];
     uint32_t* b = wbuf[i];
     buf_fill(b, BODY_W, BODY_H, rgb(16, 20, 24));
 
-    buf_text(b, BODY_W, BODY_H, 10, 8, "Widgets demo",
-             rgb(230, 230, 230), rgb(16, 20, 24));
-    buf_text(b, BODY_W, BODY_H, 10, 32, "Type below, Enter sends to Terminal.",
+    buf_text_s(b, BODY_W, BODY_H, 10, 7, "Workspace",
+               rgb(240, 244, 250), rgb(16, 20, 24), 2);
+    buf_text(b, BODY_W, BODY_H, 10, 30, "Select an item or write a message",
              rgb(160, 175, 190), rgb(16, 20, 24));
 
-    draw_button(b, W_BTN_X, W_BTN1_Y, "Say Hello");
-    draw_button(b, W_BTN_X, W_BTN2_Y, "Clear Log");
+    draw_button(b, W_BTN_X, W_BTN1_Y, "Add message");
+    draw_button(b, W_BTN_X, W_BTN2_Y, "Clear log");
 
+    buf_text(b, BODY_W, BODY_H, W_IN_X, W_IN_Y - 16, "Message",
+             rgb(165, 184, 208), rgb(16, 20, 24));
     buf_rect(b, BODY_W, BODY_H, W_IN_X - 2, W_IN_Y - 2,
              W_IN_W + 4, W_IN_H + 4, rgb(96, 106, 126));
     buf_rect(b, BODY_W, BODY_H, W_IN_X, W_IN_Y, W_IN_W, W_IN_H,
@@ -489,37 +504,65 @@ static void draw_cursor(int mx, int my) {
         for (int x = 0; x < 10; x++) {
             int px = mx + x, py = my + y;
             if (px < 0 || px >= SW || py < 0 || py >= SH) continue;
-            if (cursor_mask[y][x] == '1') scr[py * SW + px] = rgb(255,255,255);
+            if (cursor_mask[y][x] == '1') {
+                if (x == 0 || y == 0 || x == 9 ||
+                    (x + 1 < 10 && cursor_mask[y][x + 1] == ' '))
+                    scr[py * SW + px] = rgb(12, 18, 28);
+                else
+                    scr[py * SW + px] = rgb(255, 255, 255);
+            }
         }
     }
 }
 
 static void compose(int mx, int my) {
     clip_reset(SW, SH);
-    /* Desktop gradient. */
+    /* Desktop gradient with a quiet horizon glow and a soft top-left wash. */
     for (int y = 0; y < SH; y++) {
-        uint8_t r = (uint8_t)(24 + y * 24 / (SH ? SH : 1));
-        uint8_t g = (uint8_t)(40 + y * 30 / (SH ? SH : 1));
-        uint8_t b = (uint8_t)(80 + y * 60 / (SH ? SH : 1));
-        uint32_t c = rgb(r, g, b);
-        for (int x = 0; x < SW; x++) scr[y * SW + x] = c;
+        int horizon = SH / 2;
+        int dy = y - horizon;
+        int glow = dy < 0 ? (-dy * 18) / (SH ? SH : 1) : (dy * 10) / (SH ? SH : 1);
+        uint8_t r = (uint8_t)(18 + y * 18 / (SH ? SH : 1));
+        uint8_t g = (uint8_t)(28 + y * 24 / (SH ? SH : 1));
+        uint8_t b = (uint8_t)(56 + y * 44 / (SH ? SH : 1));
+        for (int x = 0; x < SW; x++) {
+            int wash = (SW - x) * 12 / (SW ? SW : 1);
+            int rr = r + wash / 3 + glow;
+            int gg = g + wash / 2 + glow;
+            int bb = b + wash + glow * 2;
+            if (rr > 255) rr = 255;
+            if (gg > 255) gg = 255;
+            if (bb > 255) bb = 255;
+            scr[y * SW + x] = rgb((uint8_t)rr, (uint8_t)gg, (uint8_t)bb);
+        }
     }
+
+    /* Fine horizon lines give the desktop a sense of depth without adding noise. */
+    int horizon_y = SH * 3 / 5;
+    buf_rect(scr, SW, SH, 0, horizon_y, SW, 1, rgb(82, 112, 156));
+    buf_rect(scr, SW, SH, 0, horizon_y + 1, SW, 1, rgb(25, 42, 70));
+
+    int active_i = top_open_window();
 
     for (int k = 0; k < WIN_COUNT; k++) {
         int i = order[k];
         wm_window_t* win = &wins[i];
         if (!win->open) continue;
 
-        /* Shadow */
-        buf_rect(scr, SW, SH, win->x + 5, win->y + 5, WIN_W, WIN_H,
-                 rgb(10, 12, 18));
-        /* Border + title bar */
-        buf_rect(scr, SW, SH, win->x, win->y, WIN_W, WIN_H, rgb(40, 44, 52));
-        uint32_t tb = (k == WIN_COUNT - 1) ? rgb(42, 111, 219) : rgb(60, 64, 72);
+        /* Two-step shadow and a crisp frame keep windows separated from the desktop. */
+        buf_rect(scr, SW, SH, win->x + 8, win->y + 8, WIN_W, WIN_H,
+                 rgb(8, 10, 16));
+        buf_rect(scr, SW, SH, win->x + 4, win->y + 4, WIN_W, WIN_H,
+                 rgb(13, 16, 24));
+        buf_rect(scr, SW, SH, win->x, win->y, WIN_W, WIN_H, rgb(46, 52, 64));
+        uint32_t tb = (i == active_i) ? rgb(49, 118, 214) : rgb(62, 70, 84);
         buf_rect(scr, SW, SH, win->x + 1, win->y + 1, WIN_W - 2, TITLE_H - 1, tb);
+        buf_rect(scr, SW, SH, win->x + 1, win->y + 1, WIN_W - 2, 1, rgb(138, 190, 245));
         /* Close box */
         buf_rect(scr, SW, SH, win->x + WIN_W - 22, win->y + 5, 16, 12,
-                 rgb(190, 60, 60));
+                 rgb(176, 62, 75));
+        buf_rect(scr, SW, SH, win->x + WIN_W - 21, win->y + 6, 14, 1,
+                 rgb(230, 130, 140));
 
         char t[26];
         int n = 0;
@@ -528,7 +571,7 @@ static void compose(int mx, int my) {
         buf_text(scr, SW, SH, win->x + 8, win->y + 3, t,
                  rgb(245, 245, 245), tb);
         buf_text(scr, SW, SH, win->x + WIN_W - 19, win->y + 2, "x",
-                 rgb(255, 240, 240), rgb(190, 60, 60));
+                  rgb(255, 240, 240), rgb(176, 62, 75));
 
         /* Body: copy the window's backing buffer into the screen image,
          * clipped to the window body rectangle. */
@@ -548,11 +591,14 @@ static void compose(int mx, int my) {
     /* Taskbar */
     int ty = SH - TASKBAR_H;
     if (ty > 0) {
-        buf_rect(scr, SW, SH, 0, ty, SW, TASKBAR_H, rgb(18, 22, 30));
+        buf_rect(scr, SW, SH, 0, ty, SW, TASKBAR_H, rgb(14, 19, 28));
+        buf_rect(scr, SW, SH, 0, ty, SW, 1, rgb(91, 137, 190));
+        buf_rect(scr, SW, SH, 14, ty + 5, 64, TASKBAR_H - 10, rgb(36, 86, 156));
+        buf_rect(scr, SW, SH, 14, ty + 5, 64, 1, rgb(105, 171, 237));
         clip_push(4, ty + 4, SW - 8, TASKBAR_H - 8);
-        buf_text(scr, SW, SH, 10, ty + 6,
-                 "MuOS WM  drag / scrollbar / list / buttons / type / ESC exits",
-                 rgb(200, 210, 225), rgb(18, 22, 30));
+        buf_text(scr, SW, SH, 26, ty + 6, "MuOS", rgb(247, 250, 255), rgb(36, 86, 156));
+        buf_text(scr, SW, SH, 94, ty + 6, "Workspace", rgb(194, 209, 229), rgb(14, 19, 28));
+        buf_text(scr, SW, SH, SW - 128, ty + 6, "ESC  Return", rgb(150, 170, 198), rgb(14, 19, 28));
         clip_pop();
     }
 
@@ -579,6 +625,14 @@ static void focus(int i) {
     if (k >= WIN_COUNT) return;
     for (int j = k; j + 1 < WIN_COUNT; j++) order[j] = order[j + 1];
     order[WIN_COUNT - 1] = i;
+}
+
+static int top_open_window(void) {
+    for (int k = WIN_COUNT - 1; k >= 0; k--) {
+        int i = order[k];
+        if (i >= 0 && i < WIN_COUNT && wins[i].open) return i;
+    }
+    return -1;
 }
 
 void wm_run(void) {
@@ -627,9 +681,9 @@ void wm_run(void) {
             wins[i].y = SH - WIN_H - TASKBAR_H;
     }
     wins[0].tlen = 0;
-    { const char* s = "Terminal\nType here with the keyboard.\nESC leaves the window manager.\n";
+    { const char* s = "Activity log\nMessages from the Workspace panel appear here.\nESC returns to the shell.\n";
       for (int i = 0; s[i] && i < TEXT_MAX; i++) { wins[0].text[i] = s[i]; wins[0].tlen++; } }
-    { const char* s = "System\nMuOS " MUOS_VERSION " window manager\n- per-window back buffers\n- compositor + double buffer\n- mouse drag / focus / close\n";
+    { const char* s = "System\nMuOS " MUOS_VERSION "\nDesktop services ready.\nMemory and devices available.\n";
       wins[1].tlen = 0;
       for (int i = 0; s[i] && i < TEXT_MAX; i++) { wins[1].text[i] = s[i]; wins[1].tlen++; } }
     wins[2].tlen = 0;
@@ -637,12 +691,12 @@ void wm_run(void) {
     wins[3].input[0] = '\0';
     wins[3].list_sel = 0;
     wins[3].list_scroll = 0;
-    strncpy(wins[0].title, "Terminal", 23);
+    strncpy(wins[0].title, "Activity", 23);
     strncpy(wins[1].title, "System", 23);
     strncpy(wins[2].title, "Editor", 23);
-    strncpy(wins[3].title, "Widgets", 23);
+    strncpy(wins[3].title, "Workspace", 23);
 
-    int focus_i = -1;
+    int focus_i = WIDGET_WIN;
     for (int i = 0; i < WIN_COUNT; i++) body_render(i);
 
     int mx = SW / 2, my = SH / 2;
@@ -697,9 +751,7 @@ void wm_run(void) {
                         if (mi >= 0) menu_choose(win, mi);
                         else win->menu_open = false;
                     } else if (btn == 1) {
-                        log_append(&wins[0], "Hello from Widgets!\n");
-                        wins[0].scroll = TEXT_MAX;      /* follow tail */
-                        body_render(0);
+                        append_widget_note(win);
                     } else if (btn == 2) {
                         wins[0].tlen = 0;
                         wins[0].scroll = 0;
@@ -760,13 +812,7 @@ void wm_run(void) {
                 if (c == 8) {
                     if (win->ilen > 0) win->ilen--;
                 } else if (c == '\r' || c == '\n') {
-                    if (win->ilen > 0) {
-                        log_append(&wins[0], win->input);
-                        log_append(&wins[0], "\n");
-                    }
-                    win->ilen = 0;
-                    wins[0].scroll = TEXT_MAX;      /* Terminal follows tail */
-                    body_render(0);
+                    append_widget_note(win);
                 } else if (c >= 32 && c < 127) {
                     if (win->ilen < 63) win->input[win->ilen++] = c;
                 }

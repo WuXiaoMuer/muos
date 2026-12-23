@@ -27,7 +27,7 @@ void fb_clear(uint32_t rgb);
 void fb_put_cell(uint16_t row, uint16_t col, uint16_t entry);
 void fb_set_cursor(uint16_t row, uint16_t col);
 
-/* Pixel-level helpers for a graphical UI prototype. */
+/* Pixel-level helpers for the graphical desktop. */
 void     fb_pixel(int x, int y, uint32_t rgb);
 uint32_t fb_get_pixel(int x, int y);
 void     fb_fill_rect(int x, int y, int w, int h, uint32_t rgb);

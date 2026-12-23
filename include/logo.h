@@ -3,7 +3,7 @@
 
 /* Single source of truth for the version string. release.ps1 reads it from
  * this header, and every on-screen slogan uses the same value. */
-#define MUOS_VERSION "v1.3"
+#define MUOS_VERSION "v1.4"
 
 #define LOGO_ROWS 5
 
